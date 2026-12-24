@@ -1,0 +1,11 @@
+"""Alembic runs this file to apply database changes."""
+
+from alembic import context
+
+from app import models  # noqa: F401  (loads the tables so Alembic can see them)
+from app.db import Base, engine
+
+with engine.connect() as connection:
+    context.configure(connection=connection, target_metadata=Base.metadata)
+    with context.begin_transaction():
+        context.run_migrations()
