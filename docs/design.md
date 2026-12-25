@@ -1,0 +1,500 @@
+# Sahayika: design
+
+Animesh · 25 December 2026 · Status: Phase 1 in progress
+
+## 1. The idea
+
+The ANM uploads a photo of a child's vaccine card. The agent reads it, finds the
+child in U-WIN and fills the vaccination entry, so she does not type it by hand.
+She checks the entry and presses Submit herself. The ASHA uses the same system to
+follow up with families about due vaccines.
+
+For a pregnant woman there is no card upload. The ANM types the details in chat, and the
+agent finds her and fills the entry in the same way.
+
+- **Problem (to confirm with discovery notes):** entering records and finding the
+  right patient is slow and error-prone, because families often do not know IDs or
+  name spellings.
+- **Users:** one ANM and one ASHA in Bihar.
+- **Patients covered:** children from birth, and pregnant women.
+- **Device:** Chrome on one laptop, for now.
+- **Proposed metric:** minutes from vaccine card to a correct saved entry.
+
+## 2. Parts of the system
+
+| Part | What it does |
+| --- | --- |
+| Website | ANM and ASHA logins, card upload and review, card queue, Add to Sheet, chat, due list, visits, payment summary |
+| Chrome extension | Mascot and chat panel (typed first, voice later), with Sahayika login and card queue, on U-WIN or the mock site; fills the form |
+| Backend | Login, permissions, dispatcher, agents, rules, database |
+| Mock U-WIN | Practice site with fake patients; everything is built and tested here first |
+
+```mermaid
+flowchart TD
+  ANM[ANM] --> WEB[Website]
+  ASHA[ASHA] --> WEB
+  ANM --> EXT[Chrome extension with mascot]
+  EXT <--> UWIN[Mock U-WIN, or live site with permission]
+  WEB <--> API[FastAPI backend: login and session]
+  EXT <--> API
+  JOBS[Scheduled GitHub Action] --> API
+  API <--> ORCH[Orchestrator]
+  ORCH <--> PAT[Patient agent]
+  ORCH <--> ENT[Entry agent]
+  ORCH <--> FOL[Follow-up agent]
+  PAT & ENT & FOL <--> LLM[Gemini API]
+  PAT & ENT & FOL --> DISP{Dispatcher: role, arguments, area}
+  DISP --> TOOLS[Approved tools]
+  TOOLS <--> DB[(PostgreSQL and pgvector)]
+  TOOLS <--> EXT
+  API -->|OAuth, after approval| SHEETS[Google Sheets]
+  API --> SMS[Mock SMS sender]
+```
+
+## 3. ANM workflow
+
+Everything runs in Chrome on one laptop: the Sahayika website in one tab and U-WIN in
+another. No phone, tablet or separate app is needed for now.
+
+### 3.1 Child: from card to saved entry
+
+| Step | What happens | Topic from the notes |
+| --- | --- | --- |
+| 1 | **Website tab:** she logs in; the backend knows her role and keeps the chat session | Session state, authorisation |
+| 2 | She uploads the card photos from the laptop, previews them and covers any Aadhaar number | Privacy guardrail |
+| 3 | The entry agent extracts the card fields (3.3) | Sub-agent, tool calling |
+| 4 | She corrects unclear fields; code checks the dates | Validation |
+| 5 | She approves the card and it joins her queue; she can repeat steps 2–5 for more cards | Saved state |
+| 6 | **U-WIN tab:** she signs in to U-WIN herself, clicks the mascot and logs in to Sahayika in its chat panel | Authorisation |
+| 7 | The panel shows her queue; she types an order, e.g. "fill the next record" | Orchestrator |
+| 8 | The patient agent searches, looks at the result and retries, e.g. with another spelling | ReAct |
+| 9 | She confirms which child it is | Guardrail |
+| 10 | The agent registers whoever is missing, goes through verification with her (3.8), checks which doses U-WIN already has and fills only the new ones | ReAct, tool calling |
+| 11 | She reviews and presses every button that saves something in U-WIN | Human confirmation |
+| 12 | The agent reads the saved record back, reports the result and offers the next card in the queue | Result verification |
+
+**Two separate logins.** The chat panel uses her Sahayika account, the same one as on
+the website. U-WIN has its own login, which she completes herself. Sahayika never reads
+or stores her U-WIN password or OTP.
+
+**Card queue.** The queue is saved in the backend, so cards approved on the website
+appear in the chat panel.
+
+- Only cards she has reviewed and approved can join the queue.
+- She sees only her own queue.
+- A card is marked done only after the saved record is read back.
+- If the child is not found or the match is unclear, the card stays in the queue as
+  "needs attention" and she can move to the next one.
+- A card marked done cannot be filled again, which helps prevent duplicate entries.
+  A new upload at the child's next visit is a new queue item.
+
+### 3.2 Card upload
+
+- She picks files from laptop storage or drags them onto the page. JPG, PNG and PDF.
+- One child's card can have several photos, because the details are on different pages.
+- She sees a preview and can replace a blurry or wrong photo.
+- She can draw a solid box over an Aadhaar number. This happens in the browser, so only
+  the covered photo is uploaded and sent to Gemini.
+- Files that are too large, damaged or not a vaccine card get a clear message and do not
+  join the queue. Uploading the same photo twice shows a warning.
+- Taking the photo with the laptop webcam may be added later.
+
+### 3.3 What the agent reads from the card
+
+Based on blank photos of pages 36 and 37 of the card. The printed labels are in Hindi
+and English, and dates are written as dd/mm/yyyy.
+
+| On the card | What the agent does |
+| --- | --- |
+| Birth date | Extracts it; used for matching and due dates |
+| 36 printed vaccine date boxes | Extracts each date; an empty box means no date is recorded |
+| "अगले टीकाकरण की तिथि" (next vaccination date) | Keeps it separate; it is a planned date, **never a dose given** |
+| Campaign / other vaccines table | Extracts the handwritten vaccine name and date |
+| Missed-vaccine table | Extracts vaccine, planned date, reason and next session date for follow-up; the ANM's signature is ignored |
+| Spare unlabelled boxes | Flags them for the ANM if anything is written there |
+| Handwritten phone number (10 digits) | Extracts it for searching; the ANM confirms it |
+| Handwritten Aadhaar number (12 digits) | Not extracted or saved; see 3.6 |
+| Child's and mother's names | Not on these two pages; the right page still has to be found |
+
+### 3.4 One child, from birth to the last vaccine
+
+The same child returns many times, and each visit adds only the doses given that day.
+
+**First visit, at birth**
+
+1. The ANM gives OPV-0, Hep B and BCG, writes the date on the card and uploads it.
+2. The agent searches U-WIN first, in case the hospital has already registered the baby.
+3. If the baby is not there, it fills a new registration for her to check and submit.
+4. It fills the birth doses, she submits, and the record is read back.
+5. Sahayika saves the child's details, so the next search is easier.
+
+**Later visits, e.g. 6 weeks**
+
+1. The child appears on the ASHA's due list, so she can remind the family.
+2. The ANM gives the vaccines, writes the dates and uploads the card again.
+3. The agent finds the same child, sees which doses are already recorded and fills only
+   the new ones.
+4. This repeats at every visit until all vaccines are done.
+
+A due date alone never creates an entry. A dose is filled only after the ANM has given
+it and recorded the date.
+
+**Babies without a name.** A newborn may be recorded by the mother's name, and the name
+may change later. The agent then matches on mother's name, birth date and phone number.
+
+### 3.5 Pregnant women: typed in chat, no card upload
+
+The ANM types the details into the mascot's chat, in any order, in Hindi, English or
+Hinglish:
+
+> Sunita Devi, 98XXXXXX10, Td-1, today
+
+| Detail | Used for |
+| --- | --- |
+| Name | Checking it is the right woman, allowing small spelling differences |
+| Phone or Aadhaar number | Searching U-WIN |
+| Vaccine name and dose | Choosing the vaccine in the form |
+| Date given | Filling the date |
+
+1. The agent turns the message into these fields. It asks only for what is missing, e.g.
+   "Was Td-1 given today?" or "Which Td dose?". It never guesses.
+2. It shows what it understood and she confirms.
+3. It searches with the number and compares the name. If they do not agree, it stops and asks.
+4. She confirms the woman. The extension fills the form, she presses Submit and the
+   agent reads the record back.
+
+### 3.6 Phone and Aadhaar numbers
+
+| Number | How it is handled |
+| --- | --- |
+| 10 digits | Phone number: used to search, masked in logs |
+| 12 digits | Aadhaar: hidden from the AI, never saved |
+| Any other length | The agent asks her to check it |
+
+- **Phones are shared by families.** A phone match is never enough; she always confirms
+  the person. If nobody is found, the agent suggests the other number.
+- **Aadhaar typed in the mascot's chat:** code in the extension spots the 12 digits, with
+  or without spaces, before the message is sent. It puts the number straight into U-WIN's search box and
+  then forgets it. Gemini and the backend see only `[ID hidden]`.
+- **Aadhaar on a card photo:** she covers it before upload. As a backup, code removes any
+  12-digit number from the extracted text before saving.
+- **Second check:** the backend also masks any 12-digit number it receives in chat before
+  saving, logging or sending it to Gemini.
+
+Searching by phone or Aadhaar is our plan. What U-WIN really accepts is not confirmed yet.
+
+### 3.7 Voice, after typed chat works
+
+1. She holds a mic button in the chat panel and speaks.
+2. The backend sends the recording to Gemini, which turns it into text.
+3. The text appears in the chat box, where she can correct it before sending.
+4. From there it is handled exactly like a typed message.
+
+- Phone and Aadhaar numbers are typed, not spoken, because a number cannot be hidden
+  inside a recording.
+- Recordings are deleted once they become text.
+- If time runs short, voice can be left out without affecting anything else.
+
+### 3.8 How U-WIN works
+
+Source: a [tutorial video](https://www.youtube.com/watch?v=nkUboON21Ws) from July 2026,
+checked through its transcript and still pictures. It appears to use U-WIN's test site,
+so the live site may differ.
+
+**Order of work**
+
+| Step | Agent | ANM |
+| --- | --- | --- |
+| 1. Search | Looks for the child, then the parent | Confirms the person |
+| 2. Register the parent, if missing | Fills mobile number (twice), year of birth, category Citizen/Guardian, name, gender | Enters the photo ID, presses Submit |
+| 3. Register the child, if missing | Fills the same mobile number, birth date, PVTG, primary guardian, name, gender, birth weight, relationship, father's name | Gives details not on the card, presses Submit |
+| 4. Verify | Opens the child's row, clicks Skip OTP, then chooses "Year of Birth" and fills it | Ticks the box saying the OTP was not received, presses Verify & Continue |
+| 5. Previous Vaccination | Ticks doses given before this session, with their dates | Checks, presses Save & Continue and Submit |
+| 6. Current Vaccination | Ticks only the doses given in this session | Checks, presses Save & Continue and Vaccinate Member |
+| 7. Read back | Compares every saved dose and date with the card | Presses Undo if something is wrong |
+
+A child moves from Scheduled to Verified to Vaccinated. The agent says "done" only at
+Vaccinated, after the read-back.
+
+**Rules**
+
+- Register the parent first, then the child, and link them. Before saying "not found",
+  try another spelling and ask for another number.
+- Up to 10 people can share one mobile number, so the ANM picks the guardian.
+- Previous doses are saved before current ones. Otherwise U-WIN records old doses with
+  the wrong date.
+- Current Vaccination has no date box. The video suggests that it saves the **session
+  date**, not the computer's date, so card dates are compared with the session date.
+- Never use "Select all doses for which eligible". It ticks doses that are due, not
+  doses that were given.
+- Choose a village and ASHA, or Tag to Session Site for a child from another village.
+  Choosing one greys out the other.
+- Skipping OTP as the normal path is **reported, to be confirmed** with the official
+  instruction. The agent never ticks the confirmation box, because it is the ANM's own
+  statement.
+- The final screen shows a Beneficiary Reference ID, which Sahayika can save.
+
+**Not known yet:** the Search By choices, how a registered child joins a later session,
+and the Td screens for a pregnant woman. These screens are not to be invented.
+
+### 3.9 Mascot
+
+A didi with a side braid and a teal saree. She floats at the bottom right of the page,
+can be dragged, and appears only on U-WIN and the mock site. The drawings are in
+`extension/assets/mascot/`.
+
+| Mood | Meaning |
+| --- | --- |
+| Ready | Waiting for an order |
+| Searching | The agent is working |
+| Your turn | The ANM must choose, tick or press something |
+| Saved | The record was read back and is correct |
+| Needs help | The agent stopped because something looks wrong |
+
+## 4. ASHA workflow
+
+1. She logs in and sees only her own families, with who is due, overdue or missed.
+2. She asks questions in chat. Vaccine questions are answered from official documents.
+3. She approves SMS drafts and marks visits.
+4. She sees a payment summary, which the ANM verifies.
+
+## 5. Agents
+
+- **Orchestrator:** plain code. It uses the model only if a request is unclear.
+- **Patient agent:** searches for the child or pregnant woman and retries.
+- **Entry agent:** reads the card or typed message and prepares the form entry.
+- **Follow-up agent:** due list, SMS drafts and document questions.
+- **Single-agent baseline:** kept so both designs can be compared on the same tests.
+
+**ReAct loop, at most 4 steps:** decide → call a tool → observe the result → repeat
+or answer. Example: search "Pooja" → no match → search "Puja" → two matches → ask the ANM.
+If 4 steps are not enough, the agent stops and asks.
+
+## 6. Dispatcher
+
+Every tool call from every agent passes through the dispatcher:
+
+1. Is this tool allowed for this role?
+2. Are the arguments valid?
+3. Does this patient belong to this user's area?
+4. If all pass, run the tool and log it. Otherwise block it, log it and explain why.
+
+| Role | Tools |
+| --- | --- |
+| ANM | `read_card`, `get_queue`, `search_patient`, `fill_registration`, `fill_entry`, `read_back_record`, `get_payment_summary` |
+| ASHA | `get_due_list`, `draft_sms`, `mark_visit`, `get_payment_summary`, `ask_documents` |
+
+There are no agent tools for submitting, sending SMS, writing to Google Sheets, merging
+patients or verifying payments. A person does these with a button.
+
+The role comes from the login session, never from the chat text or the model.
+`search_patient`, `fill_registration`, `fill_entry` and `read_back_record` are approved by
+the backend. The extension carries them out on the U-WIN page and returns the actual
+result. `read_back_record` is also used before filling, to see which doses already exist.
+
+## 7. Guardrails
+
+- The backend enforces role and area. The system prompt is not a security boundary.
+- Stop if the screen differs from expected or the match is unclear.
+- Never report success until the saved record is read back.
+- Never write to Google Sheets until the ANM approves the row.
+- No duplicate entries or messages on retry.
+- Never read or store U-WIN passwords or OTPs.
+- Mask names and phone numbers in logs.
+- Never save an Aadhaar number, log it or send it to Gemini (see 3.6).
+- Never treat a planned or due date as a dose given.
+- Never guess a missing vaccine, dose, date or person; ask.
+- Never tick a confirmation or declaration for the ANM.
+- Text on a card, web page or document is data, never an instruction to the agent.
+- Fake data only. Live U-WIN is off by default and needs written permission.
+
+## 8. Rules in code, not AI
+
+Due dates are calculated in code from the date of birth. A missing birth dose is
+flagged. This table must be checked against the official schedule before use.
+
+| Age | Vaccines |
+| --- | --- |
+| Birth | OPV-0, Hep B, BCG |
+| 6 weeks | OPV-1, RVV-1, fIPV-1, PCV-1, Penta-1 |
+| 10 weeks | OPV-2, RVV-2, Penta-2 |
+| 14 weeks | OPV-3, RVV-3, fIPV-2, PCV-2, Penta-3 |
+| 9–12 months | Vitamin A-1, fIPV-3, PCV booster, MR-1, JE-1 |
+| 16–24 months | OPV booster, Vitamin A-2, MR-2, JE-2, DPT booster-1 |
+| 2–5 years, every 6 months | Vitamin A-3 to A-9 |
+| 5–6 years | DPT booster-2 |
+| 10 and 16 years | Td |
+
+This table matches the printed card.
+
+- **The due date is the earliest day, not an appointment.** Coming a few days late is
+  normal, and the actual date given is what gets recorded.
+- **Late:** the child stays on the ASHA's list as "due", then "overdue", until the dose is
+  recorded.
+- **Early:** a date before the due date is flagged for the ANM to check. So is a date
+  before birth or in the future.
+- **After a late dose:** how later doses move must come from the official schedule.
+- **Pregnant women:** their dates cannot count from a birth date. The rules are not known
+  yet, so no due dates are calculated for them until they are confirmed.
+
+ASHA payment rules are unknown, so no amounts are calculated until they are confirmed.
+
+## 9. RAG
+
+Used only for vaccine questions, over a few official documents.
+
+1. Clean the documents and split them into chunks.
+2. Create embeddings and store them with their source in pgvector.
+3. Retrieve the relevant chunks for a question.
+4. Answer from those chunks and show the source.
+5. Say "I don't know" if the documents do not contain the answer.
+
+Patient records and due dates come from tools and code, not RAG.
+
+## 10. JSON contract
+
+Every chat reply from the backend has the same shape:
+
+```json
+{
+  "session_id": "a1b2c3",
+  "status": "awaiting_confirmation",
+  "reply": "I found two children. Which one is correct?",
+  "toolsUsed": ["search_patient"],
+  "data": { "matches": [] },
+  "suggestedActions": ["First child", "Second child", "None of these"]
+}
+```
+
+`status` is one of: `awaiting_info`, `awaiting_confirmation`, `completed`, `blocked`, `error`.
+
+While work is running, the website or mascot shows progress: "Reading card...",
+"Searching patient...", "Filling entry...", "Waiting for you".
+
+## 11. Optimisation and benchmarks
+
+- Cache repeated read-only lookups for a short time; clear them when data changes.
+- Send the model only the fields it needs, and keep prompts and tool schemas short.
+- Run independent read-only calls in parallel. Keep form filling in order.
+- Measure latency, tokens, cost, tool calls, cache hits, errors and task completion,
+  before and after optimisation.
+
+## 12. Google Sheets integration
+
+This is the project's one real external connection. The FDE guidelines require at least
+one system the user already uses, with auth, retries and error handling. Mock U-WIN and
+mock SMS do not count towards this.
+
+**Flow**
+
+1. The ANM connects her Google account once, through Google's own OAuth page.
+2. After an entry is saved and read back, the website shows the exact row to be added.
+3. She taps **Add to Sheet**. Nothing is written without this tap.
+4. The backend writes the row and shows "Added" only after Google confirms it.
+
+**Row:** entry ID, patient's name, birth date (children only), vaccine, date given, next due date, time added.
+Only made-up patients are used.
+
+**Auth**
+
+- Ask Google for the narrowest access that works, ideally only the chosen Sheet.
+- Keep the client secret in the host's secret settings, never in the repo.
+- Store her Google token encrypted in the database, and never log it.
+- She can disconnect her account at any time.
+
+**Errors and retries**
+
+| Problem | What happens |
+| --- | --- |
+| Timeout, rate limit or Google server error | Retry up to 3 times, waiting longer each time |
+| Access expired or removed | Do not retry; ask her to connect again |
+| Sheet deleted or columns changed | Do not write; explain the problem |
+| Still failing after retries | Keep the row as "not added" and show **Try again** |
+
+A Sheets failure never affects the saved U-WIN entry.
+
+**No duplicate rows.** Each entry has a unique ID, stored in the database and in the row.
+Before any retry, the backend checks whether that ID is already in the Sheet, because a
+request can time out after Google has saved the row. Two writes for the same entry
+cannot run at the same time.
+
+**Logs:** entry ID, result, number of tries and time taken. No names.
+
+## 13. Evals and tests
+
+- **Evals:** 50+ synthetic cases: handwritten cards, Hindi and Hinglish, misspellings,
+  twins and shared phones. Compare at least two versions, including single agent
+  against sub-agents. Results go in `evals/report.md`. Include:
+  - planned dates that must not be read as doses given
+  - babies without a name, and returning children with only one new dose
+  - typed messages for pregnant women with missing or mixed-up details
+  - card photos that are blurry or have empty and unlabelled boxes
+- **End-to-end tests:** successful flow, missing fields, invalid input, unauthorised
+  request, tool failure, timeout and repeated submission.
+- **Privacy tests:** a 12-digit number typed in chat, with or without spaces, never reaches
+  Gemini, the database or the logs.
+- **Google Sheets tests:** write without approval is blocked, timeout then retry adds one
+  row only, double tap adds one row only, expired access asks her to reconnect.
+
+## 14. Technology
+
+| Part | Choice |
+| --- | --- |
+| Website | React |
+| Extension | Manifest V3, TypeScript |
+| Backend | FastAPI, Pydantic, SQLAlchemy, Alembic |
+| Database | PostgreSQL on Neon, with pg_trgm and pgvector |
+| AI | Gemini API |
+| Name matching | RapidFuzz, indic-transliteration |
+| Integrations | Google Sheets API with OAuth, mock SMS sender |
+| Delivery | Docker, GitHub Actions, Render |
+
+LangChain, LangGraph, Redis, RabbitMQ, MongoDB and Nginx are not used. The notes list
+them as options, and a small hand-written agent loop is easier to explain.
+
+## 15. Demo
+
+1. Upload a made-up card from the laptop and correct one unclear field.
+2. The agent finds the child despite a misspelled name, and asks when two match.
+3. The extension fills only the new doses; the ANM submits; the agent reads them back.
+4. The ANM approves the row and it appears in Google Sheets.
+5. The ANM types a pregnant woman's details in chat; the agent asks for the missing date
+   and fills the entry.
+6. A made-up Aadhaar number is typed, and the trace shows only `[ID hidden]`.
+7. An ASHA asks for a U-WIN entry and the dispatcher blocks it.
+8. An ASHA asks a vaccine question and gets an answer with its source.
+9. Show the trace: tools used, latency, tokens and cost.
+
+## 16. Open items
+
+**Ask the ANM**
+
+- [ ] Agree the metric. Time three ways: her phone as she works today, a laptop by hand on
+      the mock site, and a laptop with Sahayika on the mock site.
+- [x] Does she use U-WIN as a website? Yes, in Chrome on her phone. Chrome on a phone cannot
+      run extensions, so the first version is for a laptop.
+- [ ] Does she have a laptop for this work, and may she install an extension on it?
+      Earlier notes say she works on an Android tablet.
+- [ ] What can she search by in U-WIN: phone, Aadhaar, name or another ID?
+- [x] Does U-WIN let her enter older doses? Yes, under Previous Vaccination (from the video).
+- [ ] How does she record a registered child who comes back, e.g. at 6 weeks?
+- [ ] Is there a written instruction to skip OTP? Get a copy.
+- [ ] Does Current Vaccination save the session date?
+- [ ] Who registers a newborn in U-WIN, and what is entered if the baby has no name?
+- [ ] Which card page has the child's and mother's names? Get a blank photo.
+- [ ] Is the next vaccination date in a column for that visit? The certificate in the video
+      suggests yes.
+- [ ] After how many days late does a dose count as overdue?
+- [ ] Which details does she fill in for a pregnant woman?
+- [ ] Get U-WIN screenshots with patient details covered.
+
+**Ask the ANM and ASHA**
+
+- [ ] Where do they keep lists now? If neither uses Google Sheets, choose a system they
+      do use.
+- [ ] What are the ASHA payment rules?
+
+**Collect**
+
+- [ ] The official immunisation schedule, including late doses and pregnant women.
+- [ ] The official documents for RAG.
