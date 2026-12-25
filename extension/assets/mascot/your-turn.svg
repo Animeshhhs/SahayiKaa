@@ -1,0 +1,27 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 250" role="img"><title>Sahayika: Your turn</title>
+<defs><clipPath id="body"><path d="M20 234C22 190 44 177 72 170Q100 196 128 170C156 177 178 190 180 234Q100 252 20 234Z"/></clipPath></defs>
+<path d="M100 18C58 18 38 48 41 88C42 112 50 128 62 136H138C150 128 158 112 159 88C162 48 142 18 100 18Z" fill="#2B2540"/>
+<ellipse cx="51" cy="94" rx="9" ry="13" fill="#D58D5C"/><ellipse cx="149" cy="94" rx="9" ry="13" fill="#D58D5C"/>
+<circle cx="49" cy="111" r="4.5" fill="#F7C233"/><circle cx="151" cy="111" r="4.5" fill="#F7C233"/>
+<path d="M84 122V152Q82 166 62 173L100 206L138 173Q118 166 116 152V122Z" fill="#E3A06F"/>
+<path d="M84 128H116V143Q100 156 84 143Z" fill="#C97F50"/>
+<path d="M20 234C22 190 44 177 72 170Q100 196 128 170C156 177 178 190 180 234Q100 252 20 234Z" fill="#F2A62B"/>
+<g clip-path="url(#body)">
+<path d="M130 164C158 172 182 186 186 238Q100 262 14 238V212C70 212 110 198 130 164Z" fill="#0F7F78"/>
+<path d="M158 180C168 196 172 214 172 240H190V180Z" fill="#0A625D"/>
+<path d="M14 212C70 212 110 198 131 164" fill="none" stroke="#FFD24A" stroke-width="10"/>
+<path d="M14 222C74 222 118 206 141 170" fill="none" stroke="#D4537E" stroke-width="3"/>
+</g>
+<path d="M56 82C56 54 76 42 100 42C124 42 144 54 144 82C144 112 122 138 100 139C78 138 56 112 56 82Z" fill="#E3A06F"/>
+<ellipse cx="70" cy="105" rx="9" ry="6" fill="#DB8A63"/><ellipse cx="130" cy="105" rx="9" ry="6" fill="#DB8A63"/>
+<path d="M100 26C68 26 46 50 52 104C57 84 78 68 100 44Z" fill="#3D3560"/>
+<path d="M100 26C132 26 154 50 148 104C143 84 122 68 100 44Z" fill="#3D3560"/>
+<circle cx="100" cy="67" r="3.4" fill="#B3262E"/>
+<path d="M100 91Q105 100 99 103" fill="none" stroke="#B56A3E" stroke-width="2.2" stroke-linecap="round"/>
+<g fill="#2B2540"><ellipse cx="54" cy="132" rx="14" ry="13"/><ellipse cx="49" cy="151" rx="14" ry="13"/><ellipse cx="50" cy="170" rx="13" ry="12"/><ellipse cx="52" cy="188" rx="12" ry="11"/><ellipse cx="55" cy="204" rx="10" ry="9"/><path d="M49 214Q42 234 58 246Q70 232 62 214Z"/></g>
+<g fill="none" stroke="#5A5085" stroke-width="3" stroke-linecap="round"><path d="M46 128Q54 128 60 137"/><path d="M58 147Q50 147 42 155"/><path d="M42 166Q50 166 57 174"/><path d="M59 184Q52 184 46 192"/><path d="M50 201Q55 201 60 207"/></g>
+<rect x="47" y="210" width="17" height="7" rx="3.5" fill="#FFD24A"/>
+<ellipse cx="79" cy="89" rx="10" ry="8" fill="#FFFFFF"/><ellipse cx="121" cy="89" rx="10" ry="8" fill="#FFFFFF"/><circle cx="79" cy="89" r="6" fill="#6B3E22"/><circle cx="79" cy="89" r="3" fill="#1E1711"/><circle cx="81" cy="87" r="1.8" fill="#FFFFFF"/><circle cx="121" cy="89" r="6" fill="#6B3E22"/><circle cx="121" cy="89" r="3" fill="#1E1711"/><circle cx="123" cy="87" r="1.8" fill="#FFFFFF"/><path d="M67 87Q78 76 90 86M110 86Q122 76 133 87" fill="none" stroke="#2B2540" stroke-width="3.4" stroke-linecap="round"/>
+<path transform="translate(0 -4)" d="M67 76Q78 69 89 74M111 74Q122 69 133 76" fill="none" stroke="#2B2540" stroke-width="4" stroke-linecap="round"/>
+<path d="M90 116Q101 124 112 115" fill="none" stroke="#B23A48" stroke-width="4" stroke-linecap="round" stroke-linejoin="round"/><circle cx="162" cy="204" r="24" fill="#FAC775" stroke="#854F0B" stroke-width="3"/><path d="M154 198Q154 190 162 190Q171 190 171 198Q171 203 162 207V210" fill="none" stroke="#633806" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/><circle cx="162" cy="218" r="3" fill="#633806"/>
+</svg>
