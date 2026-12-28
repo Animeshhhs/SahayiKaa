@@ -10,3 +10,6 @@ __pycache__/
 node_modules/
 dist/
 *.tsbuildinfo
+
+# Pictures from the extension test
+extension/e2e/screenshots/
