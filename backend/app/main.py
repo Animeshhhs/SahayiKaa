@@ -9,7 +9,9 @@ from sqlalchemy.orm import Session
 
 from app.config import settings
 from app.db import get_db
+from app.demo_cards import QueueItem, demo_queue
 from app.models import Role, User
+from app.playbook import Answers, Card, Screen, Step, next_step
 from app.security import (
     COOKIE_NAME,
     check_login,
@@ -82,6 +84,26 @@ def me(user: User = Depends(current_user)):
 @app.get("/api/anm/home", response_model=HomeResponse)
 def anm_home(user: User = Depends(require_role(Role.ANM))):
     return {"message": "Card upload and your queue will appear here."}
+
+
+@app.get(
+    "/api/anm/cards", response_model=list[QueueItem], dependencies=[Depends(require_role(Role.ANM))]
+)
+def anm_cards():
+    """The ANM's card queue. Made-up cards until card upload is built."""
+    return demo_queue()
+
+
+class StepRequest(BaseModel):
+    card: Card
+    answers: Answers
+    screen: Screen
+
+
+@app.post("/api/anm/next-step", response_model=Step, dependencies=[Depends(require_role(Role.ANM))])
+def anm_next_step(body: StepRequest):
+    """The extension sends what it sees on U-WIN and gets back the one next step."""
+    return next_step(body.card, body.answers, body.screen)
 
 
 @app.get("/api/asha/home", response_model=HomeResponse)
