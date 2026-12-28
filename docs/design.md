@@ -1,6 +1,6 @@
 # Sahayika: design
 
-Animesh · 25 December 2026 · Status: Phase 1 in progress
+Animesh · 29 December 2026 · Status: Phase 2 built (practice site, rules, extension)
 
 ## 1. The idea
 
@@ -61,7 +61,7 @@ another. No phone, tablet or separate app is needed for now.
 | Step | What happens | Topic from the notes |
 | --- | --- | --- |
 | 1 | **Website tab:** she logs in; the backend knows her role and keeps the chat session | Session state, authorisation |
-| 2 | She uploads the card photos from the laptop, previews them and covers any Aadhaar number | Privacy guardrail |
+| 2 | She uploads the card photos from the laptop, and previews them | Input |
 | 3 | The entry agent extracts the card fields (3.3) | Sub-agent, tool calling |
 | 4 | She corrects unclear fields; code checks the dates | Validation |
 | 5 | She approves the card and it joins her queue; she can repeat steps 2–5 for more cards | Saved state |
@@ -93,8 +93,8 @@ appear in the chat panel.
 - She picks files from laptop storage or drags them onto the page. JPG, PNG and PDF.
 - One child's card can have several photos, because the details are on different pages.
 - She sees a preview and can replace a blurry or wrong photo.
-- She can draw a solid box over an Aadhaar number. This happens in the browser, so only
-  the covered photo is uploaded and sent to Gemini.
+- The Aadhaar number may stay visible, because the agent reads it for the search (3.6). The
+  photo is deleted after she approves the card, so the number is not kept in it.
 - Files that are too large, damaged or not a vaccine card get a clear message and do not
   join the queue. Uploading the same photo twice shows a warning.
 - Taking the photo with the laptop webcam may be added later.
@@ -113,7 +113,7 @@ and English, and dates are written as dd/mm/yyyy.
 | Missed-vaccine table | Extracts vaccine, planned date, reason and next session date for follow-up; the ANM's signature is ignored |
 | Spare unlabelled boxes | Flags them for the ANM if anything is written there |
 | Handwritten phone number (10 digits) | Extracts it for searching; the ANM confirms it |
-| Handwritten Aadhaar number (12 digits) | Not extracted or saved; see 3.6 |
+| Handwritten Aadhaar number (12 digits) | Extracts it for searching; the ANM confirms it; never saved (3.6) |
 | Child's and mother's names | Not on these two pages; the right page still has to be found |
 
 ### 3.4 One child, from birth to the last vaccine
@@ -168,20 +168,29 @@ Hinglish:
 | Number | How it is handled |
 | --- | --- |
 | 10 digits | Phone number: used to search, masked in logs |
-| 12 digits | Aadhaar: hidden from the AI, never saved |
+| 12 digits | The mother's Aadhaar: read from the card, used to search and to register her, never saved |
 | Any other length | The agent asks her to check it |
 
 - **Phones are shared by families.** A phone match is never enough; she always confirms
   the person. If nobody is found, the agent suggests the other number.
-- **Aadhaar typed in the mascot's chat:** code in the extension spots the 12 digits, with
-  or without spaces, before the message is sent. It puts the number straight into U-WIN's search box and
-  then forgets it. Gemini and the backend see only `[ID hidden]`.
-- **Aadhaar on a card photo:** she covers it before upload. As a backup, code removes any
-  12-digit number from the extracted text before saving.
-- **Second check:** the backend also masks any 12-digit number it receives in chat before
-  saving, logging or sending it to Gemini.
+- **It is always the mother's,** because a baby has none. The birth date and the other details
+  on the card are the child's.
+- **Aadhaar on a card photo:** the agent reads it, so she does not type it. Code checks that
+  it has 12 digits and that the last one, a check digit, fits. This catches most misread
+  digits. She confirms the number next to the photo.
+- **Using it:** the extension types it into U-WIN's search box. The search finds the mother,
+  and then her mobile number finds the child. If neither the child nor the mother is found,
+  the extension also types it into the mother's registration form. The ANM checks and submits.
+- **Afterwards it is deleted.** It is kept only in the browser until the card is finished, never in the
+  database, the logs or the chat. If Chrome is closed first, the card is read again.
+- **Aadhaar typed in the mascot's chat:** code in the extension spots the 12 digits, with or
+  without spaces, and uses them for the search. The chat keeps only `[ID hidden]`.
+- **Google sees the number on the photo,** because Gemini reads it. This is fine for the
+  made-up cards in this project. Before real cards are used, this needs written permission
+  and either a Gemini plan that does not reuse our data, or a reader that runs on our own
+  computer.
 
-Searching by phone or Aadhaar is our plan. What U-WIN really accepts is not confirmed yet.
+U-WIN accepts both Aadhaar and mobile number in Search By (3.8).
 
 ### 3.7 Voice, after typed chat works
 
@@ -201,12 +210,17 @@ Source: a [tutorial video](https://www.youtube.com/watch?v=nkUboON21Ws) from Jul
 checked through its transcript and still pictures. It appears to use U-WIN's test site,
 so the live site may differ.
 
+A screen recording of the live site (30 December 2026, vaccinating a child who was already
+registered) confirmed most of it and added the points marked **(recording)**. The recording
+shows a real family, so it must never be added to this repo or used in a demo.
+
 **Order of work**
 
 | Step | Agent | ANM |
 | --- | --- | --- |
-| 1. Search | Looks for the child, then the parent | Confirms the person |
-| 2. Register the parent, if missing | Fills mobile number (twice), year of birth, category Citizen/Guardian, name, gender | Enters the photo ID, presses Submit |
+| 1. Search | Searches by Aadhaar, then by mobile number | Confirms the person |
+| 1b. Add to session | Presses the add button and retypes the mobile number **(recording)** | Confirms it is the right child |
+| 2. Register the parent, if missing | Fills mobile number (twice), year of birth, category Citizen/Guardian, name, gender, Aadhaar number from the card | Gives the mother's birth year, checks, presses Submit |
 | 3. Register the child, if missing | Fills the same mobile number, birth date, PVTG, primary guardian, name, gender, birth weight, relationship, father's name | Gives details not on the card, presses Submit |
 | 4. Verify | Opens the child's row, clicks Skip OTP, then chooses "Year of Birth" and fills it | Ticks the box saying the OTP was not received, presses Verify & Continue |
 | 5. Previous Vaccination | Ticks doses given before this session, with their dates | Checks, presses Save & Continue and Submit |
@@ -220,7 +234,20 @@ Vaccinated, after the read-back.
 
 - Register the parent first, then the child, and link them. Before saying "not found",
   try another spelling and ask for another number.
-- Up to 10 people can share one mobile number, so the ANM picks the guardian.
+- Searching by Aadhaar finds only people registered with an Aadhaar card, usually the mother.
+  Children are registered with another ID, such as a ration card, so the mobile number is
+  what shows the whole family **(recording)**.
+- Previous doses must be dated before today. Today is greyed out in the calendar
+  **(recording)**.
+- Each dose opens only after the one before it. A finished vaccine turns grey
+  **(recording)**.
+- In Current Vaccination, ticking a vaccine is not enough. The dose under it must also be
+  chosen **(recording)**.
+- "Upcoming" doses cannot be recorded, even if the card says they are due. The agent must
+  tell the ANM instead of trying another way **(recording)**.
+- Up to 10 people can share one mobile number, so the ANM picks the guardian unless it is
+  certain who the mother is.
+- Before registering, the assistant shows who was found, what she will do and the step she is on.
 - Previous doses are saved before current ones. Otherwise U-WIN records old doses with
   the wrong date.
 - Current Vaccination has no date box. The video suggests that it saves the **session
@@ -228,19 +255,32 @@ Vaccinated, after the read-back.
 - Never use "Select all doses for which eligible". It ticks doses that are due, not
   doses that were given.
 - Choose a village and ASHA, or Tag to Session Site for a child from another village.
-  Choosing one greys out the other.
+  Choosing one greys out the other. Both go blank again after previous doses are saved.
+- After the year of birth is typed, U-WIN sets the birth date to 1 January by itself. The
+  real date must always be written.
+- The guardian list also contains babies, so only adults are offered.
+- The three birth vaccines have a date box directly, with no dose to tick.
+- After Undo, the tutorial is unclear about whether older doses stay. The agent reads what
+  is left and fills only what is missing.
+- Chrome may offer to save the photo ID as a password. She should choose "Never".
 - Skipping OTP as the normal path is **reported, to be confirmed** with the official
   instruction. The agent never ticks the confirmation box, because it is the ANM's own
   statement.
 - The final screen shows a Beneficiary Reference ID, which Sahayika can save.
 
-**Not known yet:** the Search By choices, how a registered child joins a later session,
-and the Td screens for a pregnant woman. These screens are not to be invented.
+**Search By choices (recording):** Mobile Number, Reference ID, Aadhaar Card, Driving
+License, PAN Card, and more further down the list.
+
+What the agent does in each situation is listed in [situations.md](situations.md).
+
+**Not known yet:** the Td screens for a pregnant woman, what happens after End Session, how a
+change made with the pencil icon is saved, U-WIN's exact rules for when a dose
+becomes eligible, and most error messages. These are not to be invented.
 
 ### 3.9 Mascot
 
-A didi with a side braid and a teal saree. She floats at the bottom right of the page,
-can be dragged, and appears only on U-WIN and the mock site. The drawings are in
+A woman with a side braid and a teal saree. She starts at the bottom left,
+can be dragged anywhere, and appears only on the mock site for now. The drawings are in
 `extension/assets/mascot/`.
 
 | Mood | Meaning |
@@ -301,7 +341,8 @@ result. `read_back_record` is also used before filling, to see which doses alrea
 - No duplicate entries or messages on retry.
 - Never read or store U-WIN passwords or OTPs.
 - Mask names and phone numbers in logs.
-- Never save an Aadhaar number, log it or send it to Gemini (see 3.6).
+- Never save or log an Aadhaar number. Use it only in U-WIN's search box and the mother's
+  registration form (see 3.6).
 - Never treat a planned or due date as a dose given.
 - Never guess a missing vaccine, dose, date or person; ask.
 - Never tick a confirmation or declaration for the ANM.
@@ -460,7 +501,8 @@ them as options, and a small hand-written agent loop is easier to explain.
 4. The ANM approves the row and it appears in Google Sheets.
 5. The ANM types a pregnant woman's details in chat; the agent asks for the missing date
    and fills the entry.
-6. A made-up Aadhaar number is typed, and the trace shows only `[ID hidden]`.
+6. The agent reads a made-up Aadhaar number from the card and searches with it. The trace
+   shows only `[ID hidden]`.
 7. An ASHA asks for a U-WIN entry and the dispatcher blocks it.
 8. An ASHA asks a vaccine question and gets an answer with its source.
 9. Show the trace: tools used, latency, tokens and cost.
@@ -475,11 +517,13 @@ them as options, and a small hand-written agent loop is easier to explain.
       run extensions, so the first version is for a laptop.
 - [ ] Does she have a laptop for this work, and may she install an extension on it?
       Earlier notes say she works on an Android tablet.
-- [ ] What can she search by in U-WIN: phone, Aadhaar, name or another ID?
+- [x] What can she search by in U-WIN? Mobile number, reference ID and ID cards. Not by name.
 - [x] Does U-WIN let her enter older doses? Yes, under Previous Vaccination (from the video).
-- [ ] How does she record a registered child who comes back, e.g. at 6 weeks?
+- [x] How does she record a registered child who comes back? Search, add to the session, then
+      verify and vaccinate (from the recording).
 - [ ] Is there a written instruction to skip OTP? Get a copy.
-- [ ] Does Current Vaccination save the session date?
+- [x] Does Current Vaccination save the session date? Yes. In the tutorial the computer said
+      24 July and the doses were saved as 23 July, the session date.
 - [ ] Who registers a newborn in U-WIN, and what is entered if the baby has no name?
 - [ ] Which card page has the child's and mother's names? Get a blank photo.
 - [ ] Is the next vaccination date in a column for that visit? The certificate in the video
