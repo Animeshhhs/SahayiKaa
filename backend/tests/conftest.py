@@ -5,6 +5,8 @@ import os
 # Set before the app is imported, so tests never touch the real database.
 os.environ["DATABASE_URL"] = "sqlite://"
 os.environ["COOKIE_SECURE"] = "false"
+os.environ["GEMINI_API_KEY"] = ""  # tests never call the real AI
+os.environ["GROQ_API_KEY"] = ""
 
 import pytest
 from fastapi.testclient import TestClient

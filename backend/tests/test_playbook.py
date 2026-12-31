@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from app.playbook import Action, Answers, Card, Row, Screen, next_step
+from app.playbook import LIVE_PAGES, Action, Answers, Card, Page, Row, Screen, next_step
 
 TODAY = date(2026, 7, 23)
 BORN = date(2026, 2, 1)
@@ -34,13 +34,13 @@ CARD = Card(
 )
 
 
-def go(page, card=None, answers=None, **screen):
+def go(page, card=None, answers=None, live_allowed=False, **screen):
     """Ask for the next step. Only what differs from the normal case is given."""
     normal = {"site": "practice", "session_date": TODAY, "page": page}
     normal |= {"person_name": "Kiran Demo", "person_birth_date": BORN}
     screen = normal | screen
     return next_step(
-        CARD.model_copy(update=card or {}), Answers(**(answers or {})), Screen(**screen)
+        CARD.model_copy(update=card or {}), Answers(**(answers or {})), Screen(**screen), live_allowed
     )
 
 
@@ -70,6 +70,55 @@ def test_stops_when_the_page_is_not_normal(screen, kind, words):
 
 def test_a_page_is_treated_as_live_unless_the_extension_says_otherwise():
     assert Screen(page="session").site == "live"
+
+
+def test_on_the_real_site_she_does_only_what_was_watched_there():
+    live = {"site": "live", "live_allowed": True}
+    chosen = {"child_key": CHILD.key}
+    assert go("session", **live).action == Action.SEARCH
+    seen = {"searched_for": PHONE, "results": [CHILD]}
+    assert go("search_results", **live, **seen).question == "child_key"  # she always confirms
+    assert go("search_results", None, chosen, **live, **seen).action == Action.ADD_TO_SESSION
+    assert go("confirm_mobile", None, chosen, **live).action == Action.RETYPE_MOBILE
+
+    # Then the child's record, up to the buttons that only the ANM may press.
+    added = {"session_rows": [with_status("Scheduled")]}
+    assert go("session", None, chosen, **live, **added).action == Action.OPEN_PERSON
+    assert go("verify_id", None, chosen, **live).action == Action.CONTINUE
+    assert go("verify_details", None, chosen, **live).action == Action.SKIP_OTP
+    step = go("verify_details", None, chosen, **live, form={"OTP skipped": "Yes"})
+    assert step.kind == "wait" and "I cannot tick it for you" in step.message
+    step = go("vaccination", None, chosen, **live, tab="previous")
+    assert step.action == Action.TICK_DOSES and list(step.values) == list(OLD_DOSES)
+
+    # The village questions and the registration form were never seen there.
+    doses = {"saved": OLD_DOSES, "dose_states": OPEN}
+    step = go("vaccination", None, chosen, **live, **doses, asks_village=True)
+    assert step.kind == "stop" and "village" in step.message
+    step = go("session", None, {"child_is_new": True, "parent_is_new": True}, **live)
+    assert step.kind == "stop" and "register the family yourself" in step.message
+
+
+@pytest.mark.parametrize("page", [page for page in Page if page not in LIVE_PAGES])
+def test_every_other_page_of_the_real_site_is_left_to_the_anm(page):
+    step = go(page, None, {"child_key": CHILD.key}, site="live", live_allowed=True)
+    assert step.kind in ("stop", "wait") and step.action is None
+
+
+@pytest.mark.parametrize("session", [TODAY, OLD, date(2020, 1, 31), date(2090, 1, 31)])
+def test_only_the_sessions_date_decides_which_doses_belong_to_it(session):
+    card = {
+        "birth_date": session - timedelta(weeks=20),
+        "doses": {"Penta-1": session - timedelta(days=1), "Penta-2": session},
+    }
+    seen = {"session_date": session, "person_birth_date": card["birth_date"]}
+    step = go("vaccination", card, tab="previous", dose_states={"Penta-2": "eligible"}, **seen)
+    assert list(step.values) == ["Penta-1"]
+
+    # The real site gives the same answer.
+    live = {"site": "live", "live_allowed": True, "dose_states": {"Penta-2": "eligible"}}
+    step = go("vaccination", card, tab="previous", **live, **seen)
+    assert list(step.values) == ["Penta-1"]
 
 
 def test_the_agent_has_no_action_that_saves_or_removes_a_record():
@@ -170,6 +219,31 @@ def test_shows_who_was_found_and_the_plan(results, question, words):
     assert step.options == ["Yes, start", "Try another phone number"]
 
 
+@pytest.mark.parametrize(
+    "name, words",
+    [("Kiran Demo", "The name matches the card"), ("Kiron Demo", "but the card says Kiran Demo")],
+)
+def test_checks_the_childs_name_in_the_aadhaar_results_first(name, words):
+    # The whole family is there, with another phone number than the card's.
+    family = [row.model_copy(update={"mobile": "5550019999"}) for row in (MOTHER, BABY, CHILD)]
+    family[2].name = name
+    seen = {"searched_for": "Aadhaar Card", "results": family}
+    step = go("search_results", **seen)
+    assert step.question == "aadhaar_child" and words in step.message
+    assert step.options[0] == family[2].key and "None of these" in step.options[-1]
+
+    # Her yes adds that child. Her no goes on to the mobile number, as before.
+    chosen = {"child_key": family[2].key, "different_name_ok": True}
+    step = go("search_results", answers=chosen, **seen)
+    assert (step.action, step.values) == (Action.ADD_TO_SESSION, {"person": family[2].key})
+    assert go("search_results", None, {"not_in_aadhaar": True}, **seen).question == "phone_ok"
+
+
+def test_a_brother_or_sister_in_the_aadhaar_results_is_not_offered_as_the_child():
+    seen = {"searched_for": "Aadhaar Card", "results": [MOTHER, BABY]}
+    assert go("search_results", **seen).action == Action.SEARCH
+
+
 def test_shows_the_plan_when_none_of_the_children_is_right():
     seen = {"searched_for": PHONE, "results": [MOTHER, CHILD]}
     assert "None of these children" in go("search_results", **seen).options
@@ -207,6 +281,10 @@ def test_adds_the_chosen_child_once():
     already = go("search_results", answers=chosen, session_rows=[with_status("Scheduled")], **seen)
     assert already.action == Action.CLEAR_SEARCH
     assert go("confirm_mobile").values == {"Mobile Number": PHONE}
+    # U-WIN's own number counts, if it is not the one on the card.
+    moved = CHILD.model_copy(update={"mobile": "5550019999"})
+    step = go("confirm_mobile", answers=chosen, results=[moved])
+    assert step.values == {"Mobile Number": "5550019999"}
 
 
 def test_a_different_name_needs_a_second_yes():
@@ -426,7 +504,6 @@ def test_stops_if_an_extra_dose_is_ticked():
     [
         ({}, {}, "outside_village"),
         ({"village": ""}, {"outside_village": False}, "village"),
-        ({"asha": ""}, {"outside_village": False}, "asha"),
     ],
 )
 def test_asks_for_the_village_and_asha(card, answers, question):
@@ -438,6 +515,11 @@ def test_chooses_the_village_or_tags_the_session_site():
     seen = {"saved": OLD_DOSES, "dose_states": OPEN, "asks_village": True}
     step = go("vaccination", answers={"outside_village": False}, **seen)
     assert step.values == {"LGD Village": CARD.village, "Asha": CARD.asha}
+    # U-WIN lists the ASHAs only after the village is chosen, so that comes first.
+    answers = {"outside_village": False}
+    village = {"LGD Village": CARD.village}
+    assert go("vaccination", {"asha": ""}, answers, **seen).values == village
+    assert go("vaccination", {"asha": ""}, answers, form=village, **seen).question == "asha"
     step = go("vaccination", answers={"outside_village": True}, **seen)
     assert step.action == Action.TAG_TO_SESSION_SITE
     step = go("vaccination", form={"Tag To Session Site": "Yes"}, **seen)
@@ -459,8 +541,13 @@ def test_asks_about_a_missing_dose_in_between():
 
 
 def test_never_changes_a_saved_date():
-    step = go("vaccination", saved={"Penta-1": OLD + timedelta(days=1)})
-    assert step.kind == "stop" and "will not change it" in step.message
+    saved = {"Penta-1": OLD + timedelta(days=1), "OPV-0": BORN}
+    step = go("vaccination", saved=saved)
+    assert step.question == "keep_saved" and list(step.values) == ["Penta-1"]
+    assert "U-WIN has 16/03/2026, the card says 15/03/2026" in step.message
+    # After her yes, the other doses go on, and this one is not touched.
+    step = go("vaccination", None, {"keep_saved": ["Penta-1"]}, tab="previous", saved=saved)
+    assert step.action == Action.TICK_DOSES and "Penta-1" not in step.values
 
 
 def test_does_not_enter_a_card_twice():
@@ -528,9 +615,73 @@ def test_only_the_anm_can_ask_for_a_step(client, login):
 
 def test_every_box_name_exists_on_the_practice_site():
     answers = NEW | {"guardian_key": MOTHER.key, "guardian_is_mother": True, "pvtg": "No"}
-    details = {"birth_weight": "2.5", "father_name": "Arjun Demo"}
     labels = set(PHONE_FILLED) | {"Select Authentication Type", "LGD Village", "Asha"}
-    labels |= set(go("registration", details, answers, form=PHONE_FILLED).values)
+    labels |= set(go("registration", answers=answers, form=PHONE_FILLED).values)
     source = Path(__file__).parents[2] / "mock-uwin" / "src"
     page = "".join(file.read_text(encoding="utf-8") for file in source.glob("*.tsx"))
     assert [label for label in labels if label not in page] == []
+
+
+# ---------- What the ANM explained on 31 December 2026 ----------
+
+
+@pytest.mark.parametrize(
+    "on_card, in_uwin",
+    [("Kiran", "Kiran Demo"), ("kiran", "KIRAN DEVI DEMO"), ("Kiran Demo", "Kiran")],
+)
+def test_a_first_name_is_enough_to_go_on(on_card, in_uwin):
+    child = CHILD.model_copy(update={"name": in_uwin})
+    seen = {"searched_for": PHONE, "results": [MOTHER, child]}
+    step = go("search_results", {"child_name": on_card}, **seen)
+    assert step.question == "child_key" and "first name matches" in step.message
+    # One yes is enough. She is not asked about the name again.
+    step = go("search_results", {"child_name": on_card}, {"child_key": child.key}, **seen)
+    assert step.action == Action.ADD_TO_SESSION
+
+
+def test_two_children_with_the_same_first_name_are_both_shown():
+    twins = [CHILD, CHILD.model_copy(update={"name": "Kiran Devi", "id_last4": "0103"})]
+    step = go("search_results", {"child_name": "Kiran"}, searched_for=PHONE, results=twins)
+    assert "2 children" in step.message and twins[1].key in step.options
+
+
+def test_the_same_last_name_alone_is_not_a_match():
+    """Everyone in a family can have it."""
+    brother = CHILD.model_copy(update={"name": "Rohan Demo"})
+    step = go("search_results", {"child_name": "Demo"}, searched_for=PHONE, results=[brother])
+    assert "did not find" in step.message
+
+
+def test_a_mother_with_only_a_first_name_is_not_registered_twice():
+    step = go("search_results", {"mother_name": "Amita"}, searched_for=PHONE, results=[MOTHER])
+    assert step.question == "register_child" and "Only the mother" in step.message
+
+
+def test_an_old_dose_missing_in_uwin_is_added_with_the_cards_date():
+    seen = {"tab": "previous", "saved": {"BCG": None, "OPV-0": BORN}, "greyed_out": ["BCG"]}
+    step = go("vaccination", {"doses": {"BCG": BORN, "OPV-0": BORN, "Penta-1": OLD}}, **seen)
+    assert step.values == {"Penta-1": "15/03/2026"}
+
+
+def test_a_closed_dose_without_a_date_is_not_taken_as_given():
+    card = {"doses": {"Vit A-1": OLD, "PCV-Booster": OLD}}
+    saved = {"PCV-1": BORN, "PCV-2": BORN}
+    step = go("vaccination", card, tab="previous", saved=saved, closed=["PCV-Booster"])
+    assert step.question == "leave_out" and step.options[0] == "Leave out PCV-Booster"
+    # After she leaves it out, the other doses go on.
+    left = {"leave_out": ["PCV-Booster"]}
+    step = go("vaccination", card, left, tab="previous", saved=saved, closed=["PCV-Booster"])
+    assert list(step.values) == ["Vit A-1"]
+
+
+def test_a_dose_that_opens_after_the_one_before_it_is_not_a_problem():
+    card = {"doses": {"Vit A-1": BORN, "Vit A-2": OLD}}
+    step = go("vaccination", card, tab="previous", closed=["Vit A-2"])
+    assert list(step.values) == ["Vit A-1", "Vit A-2"]
+
+
+def test_the_success_page_of_older_doses_is_not_mistaken_for_a_wrong_record():
+    step = go("vaccinated", review=OLD_DOSES)
+    assert step.kind == "stop" and "Still to enter: OPV-3" in step.message
+    assert "Undo" not in step.message
+    assert go("vaccinated", {"doses": OLD_DOSES}, review=OLD_DOSES).kind == "done"

@@ -1,4 +1,4 @@
-"""Made-up cards for trying the extension, until card upload and AI reading are built.
+"""Made-up cards for practising with the extension.
 
 They match the made-up patients on the practice U-WIN site.
 """
@@ -14,10 +14,11 @@ INDIA = timezone(timedelta(hours=5, minutes=30))
 
 class QueueItem(BaseModel):
     id: str
-    note: str  # what this card is good for practising
+    note: str  # where the card is from, or what it is good for practising
     card: Card
     # Only for the search box. The extension keeps it and never sends it back.
     aadhaar: str = ""
+    on_server: bool = False  # from the website, so the server must hear when it is done
 
 
 def doses(codes: str, day: date | None) -> Doses:
@@ -42,8 +43,6 @@ def demo_queue() -> list[QueueItem]:
                 birth_date=born,
                 gender="Male",
                 mother_name="Lata Demo",
-                father_name="Mohan Demo",
-                birth_weight="2.8",
                 village="DEMO TOLA 1",
                 asha="5550020001-Asha Demo One",
                 doses=doses("BCG, OPV-0, Hep B-0", born)

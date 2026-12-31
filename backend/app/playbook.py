@@ -48,8 +48,6 @@ class Card(BaseModel):
     birth_date: date | None = None  # the child's, never the mother's
     gender: str = ""
     mother_name: str = ""
-    father_name: str = ""
-    birth_weight: str = ""
     village: str = ""
     asha: str = ""
     doses: Doses = Field(default_factory=dict)
@@ -78,6 +76,7 @@ class Answers(BaseModel):
     child_key: str | None = None  # the person she chose from the search results
     different_name_ok: bool = False  # she confirmed a child whose name differs from the card
     not_listed: bool = False  # none of the children found is the one on the card
+    not_in_aadhaar: bool = False  # the same, but only for the Aadhaar search
     child_is_new: bool = False
     guardian_key: str | None = None
     parent_is_new: bool = False
@@ -90,6 +89,8 @@ class Answers(BaseModel):
     counselled: str | None = None
     outside_village: bool | None = None
     leave_out: list[str] = Field(default_factory=list)  # doses she decided to skip
+    # Doses with another date in U-WIN than on the card. She said to go on with U-WIN's date.
+    keep_saved: list[str] = Field(default_factory=list)
 
 
 class Page(StrEnum):
@@ -137,6 +138,8 @@ class Screen(BaseModel):
     asks_village: bool = False  # the LGD Village box is on the page
     saved: Doses = Field(default_factory=dict)  # doses U-WIN already has
     greyed_out: list[str] = Field(default_factory=list)  # saved, but U-WIN hides the dates
+    # A single dose that U-WIN does not open under Previous. It has no date, so it is not saved.
+    closed: list[str] = Field(default_factory=list)
     dose_states: dict[str, str] = Field(default_factory=dict)  # "eligible" or "upcoming"
     ticked: Doses = Field(default_factory=dict)
     review: Doses = Field(default_factory=dict)  # doses on a review or success page
@@ -145,6 +148,7 @@ class Screen(BaseModel):
 # ---------- What comes out ----------
 
 ANOTHER_PHONE = "Try another phone number"
+KEEP_SAVED = "Yes, keep U-WIN's date"
 
 
 class Action(StrEnum):
@@ -213,6 +217,12 @@ def alike(first: str, second: str) -> bool:
     return SequenceMatcher(None, first.lower(), second.lower()).ratio() >= 0.75
 
 
+def same_name(first: str, second: str) -> bool:
+    """True also when one of them has no last name, e.g. Kiran and Kiran Demo."""
+    short, long = sorted((first.lower().split(), second.lower().split()), key=len)
+    return bool(short) and short[0] == long[0] and set(short) <= set(long)
+
+
 def is_child(row: Row) -> bool:
     return row.type in ("Infant", "Children")
 
@@ -222,15 +232,18 @@ def as_values(doses: Doses) -> dict[str, str | None]:
 
 
 def doses_to_enter(card: Card, answers: Answers, screen: Screen) -> tuple[Doses, Doses]:
-    """Split the card's doses into (previous, today). Doses U-WIN already has are left out."""
+    """Split the card's doses into (previous, this session's). Doses U-WIN already has are left out.
+
+    Only the session's own date decides. The computer's date is never used.
+    """
     new = {
         code: day
         for code, day in card.doses.items()
         if code not in screen.saved and code not in answers.leave_out
     }
-    today = {code: day for code, day in new.items() if day == screen.session_date}
-    previous = {code: day for code, day in new.items() if code not in today}
-    return previous, today
+    current = {code: day for code, day in new.items() if day == screen.session_date}
+    previous = {code: day for code, day in new.items() if code not in current}
+    return previous, current
 
 
 # ---------- Checks made before anything else ----------
@@ -294,7 +307,7 @@ def check_name(card: Card, answers: Answers) -> Step | None:
     if not (answers.child_key and card.child_name) or answers.different_name_ok:
         return None
     chosen = answers.child_key.split("|")[0]
-    if chosen.lower() == card.child_name.lower():
+    if same_name(chosen, card.child_name):
         return None
     return ask(
         "different_name_ok",
@@ -325,12 +338,12 @@ def check_person(card: Card, answers: Answers, screen: Screen) -> Step | None:
 
 def on_dashboard(card: Card, answers: Answers, screen: Screen) -> Step:
     if not screen.session_open:
-        return stop("No session is open today. Please check the session site.")
-    return act(Action.OPEN_SESSION, "Opening today's session.")
+        return stop("No session is open. Please check the session site.")
+    return act(Action.OPEN_SESSION, "Opening the session.")
 
 
 def on_session(card: Card, answers: Answers, screen: Screen) -> Step:
-    # Find the child in today's session, if they were already added or just registered.
+    # Find the child in this session, if they were already added or just registered.
     if answers.child_key:
         found = [row for row in screen.session_rows if row.key == answers.child_key]
     elif answers.child_is_new:
@@ -349,8 +362,8 @@ def on_session(card: Card, answers: Answers, screen: Screen) -> Step:
         if child.status in ("Scheduled", "Verified"):
             return act(Action.OPEN_PERSON, f"Opening {child.name}.", {"person": child.key})
         return stop(
-            f"{child.name} is already under {child.status} today, so I will not enter anything again. "
-            "If today's entry is wrong, press Undo Vaccination Detail and tell me."
+            f"{child.name} is already under {child.status} in this session, so I will not enter anything again. "
+            "If that entry is wrong, press Undo Vaccination Detail and tell me."
         )
 
     if screen.slots_left <= 0:
@@ -368,7 +381,9 @@ def search_by_mobile(card: Card) -> Step:
 
 
 def after_aadhaar_search(card: Card, answers: Answers, screen: Screen) -> Step:
-    """Aadhaar usually finds only the mother. Her mobile number then finds the child."""
+    """The mother's Aadhaar often finds the child too. If not, the mobile number is searched."""
+    if not answers.not_in_aadhaar and likely_children(card, screen):
+        return ask_which_child(card, screen, "aadhaar_child", ["None of these, search by mobile"])
     parents = [row for row in screen.results if not is_child(row)]
     if len(parents) == 1 and parents[0].mobile != card.phone and not answers.phone_ok:
         parent = parents[0]
@@ -386,14 +401,15 @@ def after_aadhaar_search(card: Card, answers: Answers, screen: Screen) -> Step:
 def on_search_results(card: Card, answers: Answers, screen: Screen) -> Step:
     if answers.child_key:
         if any(row.key == answers.child_key for row in screen.session_rows):
-            return act(Action.CLEAR_SEARCH, "This child is already in today's session.")
+            return act(Action.CLEAR_SEARCH, "This child is already in this session.")
         same = [row for row in screen.results if row.key == answers.child_key]
         if len(same) > 1:
             return wait("Two people here look the same to me. Please add the right child yourself.")
         if same and screen.slots_left <= 0:
             return stop("This session has no slots left.")
         if same:
-            return act(Action.ADD_TO_SESSION, f"Adding {same[0].name}.", {"person": same[0].key})
+            message = f"Adding {same[0].name} to the session of {show(screen.session_date)}."
+            return act(Action.ADD_TO_SESSION, message, {"person": same[0].key})
     if answers.child_is_new:
         return act(Action.CLEAR_SEARCH, "Closing the search.")
     if screen.searched_for == "Aadhaar Card":
@@ -401,14 +417,37 @@ def on_search_results(card: Card, answers: Answers, screen: Screen) -> Step:
     if screen.searched_for != card.phone:
         return search_by_mobile(card)
 
-    name = card.child_name or f"Baby of {card.mother_name}"
-    children = [row for row in screen.results if is_child(row)]
-    if not children or answers.not_listed:
+    if answers.not_listed or not any(is_child(row) for row in screen.results):
         return plan_registration(card, answers, screen)
+    return ask_which_child(card, screen, "child_key", ["None of these children", ANOTHER_PHONE])
 
-    likely = [row for row in children if alike(row.name, name)]
-    if len(likely) == 1:
-        message = f"I found {likely[0].name}. Is this the child on the card?"
+
+def name_on_card(card: Card) -> str:
+    return card.child_name or f"Baby of {card.mother_name}"
+
+
+def likely_children(card: Card, screen: Screen) -> list[Row]:
+    """The children in the results whose name is like the one on the card."""
+    name = name_on_card(card)
+    children = [row for row in screen.results if is_child(row)]
+    return [row for row in children if same_name(row.name, name) or alike(row.name, name)]
+
+
+def ask_which_child(card: Card, screen: Screen, question: str, more: list[str]) -> Step:
+    name = name_on_card(card)
+    children = [row for row in screen.results if is_child(row)]
+    likely = likely_children(card, screen)
+    if len(likely) == 1 and likely[0].name.lower() == name.lower():
+        message = f"✅ I found {likely[0].name}. The name matches the card. Is this the child?"
+    elif len(likely) == 1 and same_name(likely[0].name, name):
+        message = (
+            f"✅ I found {likely[0].name}. The first name matches the card ({name}). "
+            "Is this the child?"
+        )
+    elif len(likely) == 1:
+        message = (
+            f"I found {likely[0].name}, but the card says {name}. Is this the child on the card?"
+        )
     elif likely:
         message = f"{len(likely)} children here look like {name}. Which one is it?"
     else:
@@ -416,13 +455,14 @@ def on_search_results(card: Card, answers: Answers, screen: Screen) -> Step:
     # She always confirms, because families share numbers and twins have similar names.
     others = [row for row in children if row not in likely]
     options = [row.key for row in likely + others]
-    return ask("child_key", message, options + ["None of these children", ANOTHER_PHONE])
+    return ask(question, message, options + more)
 
 
 def find_mother(card: Card, answers: Answers, adults: list[Row]) -> Row | None:
     """The mother, if it is certain which of these adults she is."""
     name = answers.mother.name if answers.mother else card.mother_name
-    found = [row for row in adults if name and row.name.lower() == name.lower()]
+    exact = [row for row in adults if row.name.lower() == name.lower()]
+    found = exact or [row for row in adults if same_name(row.name, name)]
     return found[0] if len(found) == 1 else None
 
 
@@ -466,7 +506,10 @@ def plan_registration(card: Card, answers: Answers, screen: Screen) -> Step:
 
 
 def on_confirm_mobile(card: Card, answers: Answers, screen: Screen) -> Step:
-    return act(Action.RETYPE_MOBILE, "Typing the mobile number again.", {"Mobile Number": card.phone})
+    # U-WIN checks it against its own number, which is the one in this person's row.
+    same = [row.mobile for row in screen.results if row.key == answers.child_key]
+    mobile = same[0] if len(same) == 1 else card.phone
+    return act(Action.RETYPE_MOBILE, "Typing the mobile number again.", {"Mobile Number": mobile})
 
 
 def on_registration(card: Card, answers: Answers, screen: Screen) -> Step:
@@ -581,10 +624,6 @@ def register_child(card: Card, answers: Answers, screen: Screen) -> Step:
         "Gender": card.gender,
         "Relationship of child to Guardian": "Mother" if answers.guardian_is_mother else "Guardian",
     }
-    if card.birth_weight:
-        values["Child Weight at Birth In KGs"] = card.birth_weight
-    if card.father_name:
-        values["Father's Name"] = card.father_name
     if not filled(values, screen):
         return act(Action.FILL_FORM, "Filling the child's details.", values)
     return wait("Please check the child's details and press Submit.")
@@ -639,33 +678,52 @@ def on_vaccination(card: Card, answers: Answers, screen: Screen) -> Step:
     if problem:
         return problem
 
-    for code, day in card.doses.items():
-        saved_day = screen.saved.get(code)
-        if day and saved_day and day != saved_day:
-            return stop(
-                f"{code} is already saved as {show(saved_day)}, but the card says {show(day)}. "
-                "I will not change it. Please check which is right."
-            )
+    different = [
+        code
+        for code, day in card.doses.items()
+        if day and screen.saved.get(code) not in (None, day) and code not in answers.keep_saved
+    ]
+    if different:
+        lines = [
+            f"{code}: U-WIN has {show(screen.saved[code])}, the card says {show(card.doses[code])}"
+            for code in different
+        ]
+        step = ask(
+            "keep_saved",
+            "These dates are different:\n" + "\n".join(lines) + "\n\nPlease look at the card. "
+            "I never change a saved date. Shall I keep U-WIN's date and go on?",
+            [KEEP_SAVED, "No, stop here"],
+        )
+        step.values = as_values({code: screen.saved[code] for code in different})
+        return step
 
-    previous, today = doses_to_enter(card, answers, screen)
+    previous, current = doses_to_enter(card, answers, screen)
 
     # Older doses always come first. Otherwise U-WIN saves them with this session's date.
     if previous:
+        blocked = [code for code in previous if code in screen.closed and not opens_later(code, previous)]
+        if blocked:
+            return ask(
+                "leave_out",
+                f"U-WIN has {listed(blocked)} greyed out but shows no date, so it is not saved there. "
+                "I cannot tick it. Shall I leave it out and go on with the other doses?",
+                [f"Leave out {listed(blocked)}", "I will handle this child myself"],
+            )
         if screen.tab != "previous":
             return act(Action.OPEN_TAB, "Opening Previous Vaccination.", {"tab": "previous"})
         return tick(previous, screen, "Please check the older doses and press Save & Continue.")
 
-    if not today:
+    if not current:
         return Step(kind="done", message=finish("Every dose on the card is already in U-WIN.", card, answers, screen))
 
     if screen.tab != "current":
         return act(Action.OPEN_TAB, "Opening Current Vaccination.", {"tab": "current"})
 
-    not_open = [code for code in today if screen.dose_states.get(code) != "eligible"]
+    not_open = [code for code in current if screen.dose_states.get(code) != "eligible"]
     if not_open:
         return ask(
             "leave_out",
-            f"U-WIN is not accepting {listed(not_open)} today. Please check the card.",
+            f"U-WIN is not accepting {listed(not_open)} in this session. Please check the card.",
             [f"Leave out {listed(not_open)}", "I will handle this child myself"],
         )
 
@@ -674,22 +732,35 @@ def on_vaccination(card: Card, answers: Answers, screen: Screen) -> Step:
         return place
 
     # Doses that are due but not on the card are never ticked. She is only told about them.
-    due = [c for c, state in screen.dose_states.items() if state == "eligible" and c not in today]
-    message = "Please check today's doses and press Save & Continue."
+    due = [c for c, state in screen.dose_states.items() if state == "eligible" and c not in current]
+    message = f"Please check the doses of {show(screen.session_date)} and press Save & Continue."
     if due:
         message += f" U-WIN also shows {listed(due)} as due. Not ticked, because the card does not have it."
-    return tick(today, screen, message)
+    return tick(current, screen, message)
+
+
+def opens_later(code: str, entering: Doses) -> bool:
+    """A closed dose opens once the dose before it is ticked, so it is not a problem yet."""
+    series = next(series for series in DOSE_ORDER if code in series)
+    return any(before in entering for before in series[: series.index(code)])
 
 
 def choose_village(card: Card, answers: Answers, screen: Screen) -> Step | None:
     if not screen.asks_village or screen.form.get("Tag To Session Site") == "Yes":
         return None
+    if screen.site != "practice":  # these questions were never seen on the real site
+        return stop(
+            "Please choose the village and ASHA, or tick Tag To Session Site. Then press Continue."
+        )
     if answers.outside_village is None:
         return ask("outside_village", "Is this child from another village?", ["Yes", "No"])
     if answers.outside_village:
         return act(Action.TAG_TO_SESSION_SITE, "Ticking Tag To Session Site.")
     if not card.village:
         return ask("village", "Which village is the child from?")
+    # U-WIN lists the ASHAs only after the village is chosen.
+    if not card.asha and not filled({"LGD Village": card.village}, screen):
+        return act(Action.FILL_FORM, "Choosing the village.", {"LGD Village": card.village})
     if not card.asha:
         return ask("asha", "Who is the ASHA for this family?")
     place = {"LGD Village": card.village, "Asha": card.asha}
@@ -713,8 +784,8 @@ def on_review_previous(card: Card, answers: Answers, screen: Screen) -> Step:
 
 
 def on_review_current(card: Card, answers: Answers, screen: Screen) -> Step:
-    _, today = doses_to_enter(card, answers, screen)
-    return check_review(today, screen, "Vaccinate Member")
+    _, current = doses_to_enter(card, answers, screen)
+    return check_review(current, screen, "Vaccinate Member")
 
 
 def check_review(wanted: Doses, screen: Screen, button: str) -> Step:
@@ -728,11 +799,20 @@ def on_vaccinated(card: Card, answers: Answers, screen: Screen) -> Step:
     wanted = {
         code: day
         for code, day in card.doses.items()
-        if day == screen.session_date and code not in answers.leave_out
+        if day == screen.session_date and code not in answers.leave_out + answers.keep_saved
     }
     wrong = check_person(card, answers, screen)
     if wrong:
         return wrong
+    older = {code: day for code, day in card.doses.items() if code not in wanted}
+    if screen.review and screen.review.items() <= older.items():
+        # The success page of older doses. This session's doses are still to come.
+        if wanted:
+            return stop(
+                f"The older doses are saved and match the card: {listed(screen.review)}. "
+                f"Still to enter: {listed(wanted)}. Please open this child again, then press Continue."
+            )
+        wanted = screen.review
     if not wanted or screen.review != wanted:
         return stop(
             "The saved record does not match the card. Please press Undo Vaccination Detail "
@@ -744,6 +824,8 @@ def on_vaccinated(card: Card, answers: Answers, screen: Screen) -> Step:
 def finish(message: str, card: Card, answers: Answers, screen: Screen) -> str:
     if answers.leave_out:
         message += f" Not entered: {listed(answers.leave_out)}."
+    if answers.keep_saved:
+        message += f" U-WIN's date was kept for {listed(answers.keep_saved)}."
     hidden = [code for code in card.doses if code in screen.greyed_out]
     if hidden:
         message += f" U-WIN has closed {listed(hidden)}, so I could not check those dates."
@@ -777,6 +859,38 @@ PAGES = {
 }
 
 
+# On the real U-WIN she does only the pages and steps that were watched there once, see
+# docs/real-uwin.md. The ANM does the rest.
+LIVE_PAGES = (Page.SESSION, Page.SEARCH_RESULTS, Page.CONFIRM_MOBILE, *VACCINE_PAGES)
+LIVE_ACTIONS = (
+    Action.SEARCH,
+    Action.CLEAR_SEARCH,
+    Action.ADD_TO_SESSION,
+    Action.RETYPE_MOBILE,
+    Action.OPEN_PERSON,
+    Action.CONTINUE,
+    Action.SKIP_OTP,
+    Action.FILL_FORM,  # only the birth year and counselling, because registration is not a live page
+    Action.OPEN_TAB,
+    Action.TICK_DOSES,
+)
+
+
+def hand_over(screen: Screen, action: Action | None = None) -> Step:
+    """Tell the ANM what to do where the agent does not know the real U-WIN yet.
+
+    It is a stop, so nothing on the page is touched while she works, until she presses Continue.
+    """
+    if action == Action.OPEN_REGISTRATION or screen.page == Page.REGISTRATION:
+        return stop(
+            "I cannot fill the real registration form yet. Please register the family yourself: "
+            "the mother first, then the child. Press Continue when you are back on the session."
+        )
+    if screen.page == Page.DASHBOARD:
+        return wait("Please open the session in U-WIN yourself. I will start from there.")
+    return stop("I do not know this page of the real U-WIN yet. Please do it yourself.")
+
+
 def progress(card: Card, answers: Answers, screen: Screen) -> str:
     """Tells the ANM how far a registration is. Other pages keep the last step."""
     if not answers.child_is_new:
@@ -792,15 +906,16 @@ def progress(card: Card, answers: Answers, screen: Screen) -> str:
     return f"Step {steps.index(now) + 1} of {len(steps)}: {now}"
 
 
-def next_step(card: Card, answers: Answers, screen: Screen) -> Step:
+def next_step(card: Card, answers: Answers, screen: Screen, live_allowed: bool = False) -> Step:
     """The one function the extension needs: what should happen now?"""
-    step = decide(card, answers, screen)
+    step = decide(card, answers, screen, live_allowed)
     step.progress = progress(card, answers, screen)
     return step
 
 
-def decide(card: Card, answers: Answers, screen: Screen) -> Step:
-    if screen.site != "practice":
+def decide(card: Card, answers: Answers, screen: Screen, live_allowed: bool) -> Step:
+    live = screen.site != "practice"
+    if live and not live_allowed:
         return stop("The real U-WIN is switched off. I work only on the practice site.")
     if screen.page == Page.SIGNED_OUT:
         return wait("Please sign in to U-WIN yourself. I never read your password or OTP.")
@@ -808,10 +923,12 @@ def decide(card: Card, answers: Answers, screen: Screen) -> Step:
         return wait("U-WIN is loading.")
     if screen.error:
         return stop(f'U-WIN says: "{screen.error}". Please check, then ask me to continue.')
+    if live and screen.page not in LIVE_PAGES:
+        return hand_over(screen)
     if screen.page not in PAGES:
         return stop("I do not recognise this page, so I have stopped.")
 
-    # Without this date, an old dose could be saved as given today.
+    # Without this date, an old dose could be saved as given in this session.
     if screen.session_date is None:
         return stop("I cannot read this session's date, so I have stopped.")
 
@@ -820,6 +937,8 @@ def decide(card: Card, answers: Answers, screen: Screen) -> Step:
         return problem
 
     step = PAGES[screen.page](card, answers, screen)
+    if live and step.kind == "act" and step.action not in LIVE_ACTIONS:
+        return hand_over(screen, step.action)
     if step.kind == "act" and screen.tries >= 2:
         return stop(f"I tried twice and the page did not change ({step.message}) Please check it.")
     return step
