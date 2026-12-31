@@ -1,5 +1,6 @@
-"""The web server: every address the website can call."""
+"""The web server: every address the website and the extension can call."""
 
+import logging
 from pathlib import Path
 
 from fastapi import Cookie, Depends, FastAPI, HTTPException, Response
@@ -7,9 +8,12 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
+from app.agents import router as chat_router
+from app.asha import router as asha_router
+from app.bulk import router as bulk_router
+from app.card_reader import CardResult, Photos, ReadingFailed, get_reading, start_reading
 from app.config import settings
 from app.db import get_db
-from app.demo_cards import QueueItem, demo_queue
 from app.models import Role, User
 from app.playbook import Answers, Card, Screen, Step, next_step
 from app.security import (
@@ -20,8 +24,16 @@ from app.security import (
     delete_session,
     require_role,
 )
+from app.sheets import router as sheets_router
+
+logging.basicConfig(format="%(asctime)s %(name)s %(message)s")
+logging.getLogger("sahayika").setLevel(logging.INFO)
 
 app = FastAPI(title="Sahayika")
+app.include_router(chat_router)
+app.include_router(asha_router)
+app.include_router(sheets_router)
+app.include_router(bulk_router)  # bulk upload and the assistant's queue
 
 
 class LoginRequest(BaseModel):
@@ -83,15 +95,34 @@ def me(user: User = Depends(current_user)):
 
 @app.get("/api/anm/home", response_model=HomeResponse)
 def anm_home(user: User = Depends(require_role(Role.ANM))):
-    return {"message": "Card upload and your queue will appear here."}
+    return {"message": "Add your vaccine cards here. Check each one, then open U-WIN and the assistant fills them."}
 
 
-@app.get(
-    "/api/anm/cards", response_model=list[QueueItem], dependencies=[Depends(require_role(Role.ANM))]
-)
-def anm_cards():
-    """The ANM's card queue. Made-up cards until card upload is built."""
-    return demo_queue()
+class ReadCardRequest(BaseModel):
+    photos: Photos
+    backup: bool = False
+
+
+class ReadingId(BaseModel):
+    id: str
+
+
+@app.post("/api/anm/read-card", response_model=ReadingId)
+def anm_read_card(body: ReadCardRequest, user: User = Depends(require_role(Role.ANM))):
+    """Starts reading one child's card. The photos are not saved."""
+    return {"id": start_reading(user.id, body.photos, body.backup)}
+
+
+@app.post("/api/anm/read-card/result", response_model=CardResult | None)
+def anm_card_result(body: ReadingId, user: User = Depends(require_role(Role.ANM))):
+    """The details from the card, or null while the AI is still reading."""
+    try:
+        result = get_reading(user.id, body.id)
+    except ReadingFailed as problem:
+        raise HTTPException(status_code=problem.status, detail=str(problem)) from None
+    if result and not result.reading.is_vaccine_card:
+        raise HTTPException(status_code=422, detail="This does not look like a vaccine card.")
+    return result
 
 
 class StepRequest(BaseModel):
@@ -103,12 +134,12 @@ class StepRequest(BaseModel):
 @app.post("/api/anm/next-step", response_model=Step, dependencies=[Depends(require_role(Role.ANM))])
 def anm_next_step(body: StepRequest):
     """The extension sends what it sees on U-WIN and gets back the one next step."""
-    return next_step(body.card, body.answers, body.screen)
+    return next_step(body.card, body.answers, body.screen, live_allowed=settings.live_uwin)
 
 
 @app.get("/api/asha/home", response_model=HomeResponse)
 def asha_home(user: User = Depends(require_role(Role.ASHA))):
-    return {"message": "Your families and due vaccines will appear here."}
+    return {"message": "These are the families in your village. The most urgent are first."}
 
 
 # In Docker, the built website is copied to backend/static and served from here.
