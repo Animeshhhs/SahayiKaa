@@ -116,3 +116,173 @@ header button {
   margin: 0 auto;
   padding: 1.5rem;
 }
+
+/* Bulk upload */
+section {
+  margin-bottom: 1.5rem;
+  padding: 1rem 1.25rem;
+  background: white;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+h2 {
+  font-size: 1.15rem;
+  margin: 0 0 0.75rem;
+}
+
+.drop {
+  margin: 0;
+  padding: 1.5rem;
+  text-align: center;
+  color: var(--teal-dark);
+  font-weight: 600;
+  border: 2px dashed var(--teal);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+.drop:focus-within {
+  outline: 3px solid #f2a33a;
+}
+
+/* The real file button cannot be styled, so it is invisible but still works by keyboard. */
+.drop input {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  opacity: 0;
+}
+
+.photos,
+.lines {
+  margin: 0 0 1rem;
+  padding: 0;
+  list-style: none;
+}
+
+.photos {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+}
+
+.photos li {
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  padding: 0.6rem;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+
+.photos img {
+  height: 90px;
+  max-width: 180px;
+  margin-right: 4px;
+  object-fit: contain;
+}
+
+.photos button,
+.lines button {
+  padding: 0.35rem 0.8rem;
+}
+
+.lines li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  padding: 0.6rem 0;
+  border-top: 1px solid var(--border);
+}
+
+.lines li > span:first-child {
+  flex: 1;
+  min-width: 10rem;
+}
+
+.lines small {
+  display: block;
+  min-height: 0;
+  margin: 0;
+}
+
+.status {
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.status.check,
+.warning {
+  color: #9a3412;
+}
+
+.status.ready,
+.status.done {
+  color: var(--teal-dark);
+}
+
+.warning {
+  font-weight: 600;
+}
+
+.check {
+  display: block;
+  max-width: 640px;
+}
+
+/* The ASHA's page */
+.status.overdue {
+  color: var(--error);
+}
+
+.status.due {
+  color: #9a3412;
+}
+
+.draft {
+  display: flex;
+  flex-basis: 100%;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+
+.draft textarea,
+.draft select {
+  flex-basis: 100%;
+  padding: 0.7rem;
+  font: inherit;
+  border: 1px solid #7d8f8c;
+  border-radius: 8px;
+}
+
+.draft textarea {
+  min-height: 6rem;
+}
+
+.talk p {
+  width: fit-content;
+  max-width: 85%;
+  margin: 0.4rem 0;
+  padding: 0.5rem 0.8rem;
+  background: #eef4f3;
+  border-radius: 10px;
+}
+
+.talk .user {
+  margin-left: auto;
+  color: white;
+  background: var(--teal);
+}
+
+.ask {
+  display: flex;
+  gap: 0.6rem;
+  margin-top: 0.75rem;
+}
+
+.ask button {
+  width: auto;
+}

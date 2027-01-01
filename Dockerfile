@@ -4,6 +4,8 @@ WORKDIR /frontend
 COPY frontend/package.json frontend/package-lock.json ./
 RUN npm ci
 COPY frontend/ ./
+# The website uses the same checking form as the extension.
+COPY extension/src /extension/src
 RUN npm run build
 
 # Stage 2: build the practice U-WIN site in the same way.

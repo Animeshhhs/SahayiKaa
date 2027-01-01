@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import { ApiError, getHome, logout, type User } from "./api";
+import AshaHome from "./AshaHome";
+import BulkUpload from "./BulkUpload";
+import SheetRows from "./SheetRows";
 
 type Props = {
   user: User;
@@ -16,15 +19,17 @@ export default function HomePage({ user, onLoggedOut }: Props) {
   useEffect(() => {
     getHome(user.role)
       .then((home) => setMessage(home.message))
-      .catch((err: ApiError) => {
-        if (err.status === 401) {
-          onLoggedOut(); // the session has expired
-        } else {
-          setMessage("");
-          setError(err.message);
-        }
+      .catch((err) => {
+        setMessage("");
+        showError(err);
       });
   }, [user.role]);
+
+  function showError(err: Error) {
+    if (err instanceof ApiError && err.status === 401)
+      onLoggedOut(); // the session has expired
+    else setError(err.message);
+  }
 
   async function handleLogout() {
     try {
@@ -52,6 +57,9 @@ export default function HomePage({ user, onLoggedOut }: Props) {
         <p className="error" role="alert">
           {error}
         </p>
+        {user.role === "anm" && <BulkUpload onError={showError} />}
+        {user.role === "anm" && <SheetRows onError={showError} onRetry={() => setError("")} />}
+        {user.role === "asha" && <AshaHome onError={showError} onRetry={() => setError("")} />}
       </main>
     </>
   );
