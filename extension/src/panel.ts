@@ -3,6 +3,7 @@
 // Everything is inside a "shadow root", so U-WIN's styles and ours do not mix.
 
 import { makeDraggable } from "./drag.ts";
+import { make } from "./make.ts";
 import css from "./panel.css";
 import { hideAadhaar } from "./text.ts";
 import type { QueueItem } from "./types.ts";
@@ -22,21 +23,11 @@ type Handlers = {
   onLogin: (username: string, password: string) => void;
   onStart: (item: QueueItem) => void;
   onStop: () => void;
+  onPhotos: (files: File[]) => void;
   onTyped: (text: string) => void; // when no question is waiting
 };
 
 export type Panel = ReturnType<typeof createPanel>;
-
-/** Make an element. Text is always set as text, never as HTML. */
-function make<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  props: Partial<HTMLElementTagNameMap[K]> = {},
-  ...children: (Node | string)[]
-): HTMLElementTagNameMap[K] {
-  const element = Object.assign(document.createElement(tag), props);
-  element.append(...children);
-  return element;
-}
 
 /** "Rohan Kumar|0102" is shown as "Rohan Kumar (ID ending 0102)". */
 function showOption(option: string): string {
@@ -75,6 +66,19 @@ export function createPanel(handlers: Handlers) {
     autocomplete: "off",
   });
   const typing = make("form", { className: "typing" }, box, make("button", {}, "Send"));
+
+  // The real file button is hidden, because it cannot be styled.
+  const files = make("input", { type: "file", accept: "image/*", multiple: true, hidden: true });
+  files.onchange = () => {
+    handlers.onPhotos([...files.files!]);
+    files.value = ""; // so the same photo can be chosen again
+  };
+  const addCard = make(
+    "button",
+    { className: "add-card", hidden: true, onclick: () => files.click() },
+    "📷 Add card",
+  );
+
   const chat = make(
     "section",
     { hidden: true, ariaLabel: "Sahayika chat" },
@@ -82,6 +86,8 @@ export function createPanel(handlers: Handlers) {
     progress,
     log,
     options,
+    addCard,
+    files,
     typing,
   );
 
@@ -100,6 +106,17 @@ export function createPanel(handlers: Handlers) {
     if (event.detail === 0 || !wasDragged()) show(chat.hidden === true);
   };
   close.onclick = () => show(false);
+
+  // She can also drop photos on the chat or on the assistant.
+  for (const place of [chat, mascot]) {
+    place.addEventListener("dragover", (event) => event.preventDefault());
+    place.addEventListener("drop", (event) => {
+      event.preventDefault();
+      const dropped = [...(event.dataTransfer?.files ?? [])];
+      if (chat.hidden) show(true);
+      if (dropped.length) handlers.onPhotos(dropped);
+    });
+  }
 
   function add(element: HTMLElement) {
     log.append(element);
@@ -156,6 +173,14 @@ export function createPanel(handlers: Handlers) {
       return new Promise((done) => (answer = done));
     },
 
+    /** Say something with buttons, without waiting. A button does the same as typing its text. */
+    offer(message: string, choices: string[]) {
+      panel.say(message);
+      options.replaceChildren(
+        ...choices.map((choice) => make("button", { onclick: () => reply(choice) }, choice)),
+      );
+    },
+
     /** Forget a waiting question, for example after Stop. */
     cancelQuestion() {
       const send = answer;
@@ -198,7 +223,8 @@ export function createPanel(handlers: Handlers) {
         const start = make("button", { onclick: () => handlers.onStart(item) });
         start.textContent = isDone ? "Check again" : "Start";
         start.ariaLabel = `${start.textContent} ${item.card.child_name}`;
-        const title = item.card.child_name + (isDone ? " ✓ Done" : "");
+        const title =
+          (item.card.child_name || `Baby of ${item.card.mother_name}`) + (isDone ? " ✓ Done" : "");
         add(
           make(
             "div",
@@ -209,6 +235,17 @@ export function createPanel(handlers: Handlers) {
           ),
         );
       }
+    },
+
+    /** Only after signing in. */
+    allowPhotos(allowed: boolean) {
+      addCard.hidden = !allowed;
+    },
+
+    /** Put a form in the chat, starting at its top. */
+    show(form: HTMLElement) {
+      add(form);
+      form.scrollIntoView({ block: "start" });
     },
 
     clear: () => log.replaceChildren(),

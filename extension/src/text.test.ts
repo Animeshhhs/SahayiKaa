@@ -2,8 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ALL_VACCINES } from "../../mock-uwin/src/vaccines.ts";
 import { layout } from "./drag.ts";
-import { useReply } from "./reply.ts";
-import { hideAadhaar, isOnlyForAnm, readBirthDate, readDate, todayIso } from "./text.ts";
+import { applyOrder, isPlainReply, useReply } from "./reply.ts";
+import {
+  hideAadhaar,
+  isOnlyForAnm,
+  readBirthDate,
+  readDate,
+  readMonth,
+  readSessionDate,
+  todayIso,
+} from "./text.ts";
 import type { Answers, Card, Step } from "./types.ts";
 import { VACCINES } from "./vaccines.ts";
 
@@ -18,13 +26,13 @@ const card = (): Card => ({
   asha: "",
   doses: { "OPV-2": "2026-05-15" },
 });
-const asked = (question: string): Step => ({
+const asked = (question: string, options: string[] = []): Step => ({
   kind: "ask",
   message: "",
   action: null,
   values: {},
   question,
-  options: [],
+  options,
   progress: "",
 });
 
@@ -38,13 +46,14 @@ test("only the ANM presses the buttons that save or remove something", () => {
     "End Session",
     "Undo Vaccination Detail for Puja Kumari",
     "Reset practice data",
-    "Select all doses for which eligible",
-    "I hereby confirm that the beneficiary did not receive the One Time Password (OTP)",
+    "I hereby confirm that these details are correct",
   ];
   for (const name of hers) assert.equal(isOnlyForAnm(name), true, name);
   for (const name of [
     "Continue ›",
     "skip OTP",
+    "Select all doses for which eligible",
+    "I hereby confirm that the beneficiary did not receive the One Time Password (OTP)",
     "Search",
     "Previous Vaccination",
     "OPV-1",
@@ -96,6 +105,9 @@ test("dates are read from the page", () => {
   assert.equal(readDate("N/A"), null);
   assert.equal(readBirthDate("Female | 1y 4m 26d | 4-AUG-2025"), "2025-08-04");
   assert.equal(readBirthDate("Female 5m 23d 01-Feb-2026"), "2026-02-01");
+  const heading = "RI - Children And Pregnant Women | 0 - 49Y (3 Dec 2026) (6:48 AM - 3:00 PM)";
+  assert.equal(readSessionDate(heading), "2026-12-03");
+  assert.equal(readSessionDate("RI - Children And Pregnant Women (Today)"), null);
   assert.equal(todayIso(new Date(2026, 0, 5)), "2026-01-05");
 });
 
@@ -134,18 +146,33 @@ test("starting a registration says whether the mother is new too", () => {
     assert.ok(useReply(asked(question), "hmm", card(), {}).problem);
   }
   const a: Answers = {};
-  useReply(asked("child_key"), "None of these children", card(), a);
+  useReply(asked("child_key", ["None of these children"]), "None of these children", card(), a);
   assert.deepEqual([a.not_listed, a.child_key], [true, undefined]);
 });
 
 test("choosing another child asks about the name again", () => {
   const a: Answers = {};
-  useReply(asked("child_key"), "Rohit Kumar|0102", card(), a);
+  const children = asked("child_key", ["Rohit Kumar|0102", "Rohan Kumar|0102"]);
+  useReply(children, "Rohit Kumar|0102", card(), a);
   useReply(asked("different_name_ok"), "No, choose again", card(), a);
   assert.equal(a.child_key, null);
   useReply(asked("different_name_ok"), "Yes, same child", card(), a);
-  useReply(asked("child_key"), "Rohan Kumar|0102", card(), a);
+  useReply(children, "Rohan Kumar|0102", card(), a);
   assert.equal(a.different_name_ok, false);
+});
+
+test("a typed name chooses a child only when exactly one child has it", () => {
+  const none = "None of these, search by mobile";
+  const found = asked("aadhaar_child", ["Rohan Kumar|0102", "Rohit Kumar|0102", none]);
+  const a: Answers = {};
+  assert.deepEqual(useReply(found, "rohan kumar", card(), a), {});
+  assert.equal(a.child_key, "Rohan Kumar|0102");
+  assert.ok(useReply(found, "below there is rohan", card(), a).problem);
+  const twins = asked("aadhaar_child", ["Rohan Kumar|0102", "Rohan Kumar|0103", none]);
+  assert.ok(useReply(twins, "Rohan Kumar", card(), {}).problem);
+  const b: Answers = {};
+  useReply(found, none, card(), b);
+  assert.deepEqual([b.not_in_aadhaar, b.child_key], [true, undefined]);
 });
 
 test("a wrong reply is asked again, and an unclear one is not guessed", () => {
@@ -157,4 +184,26 @@ test("a wrong reply is asked again, and an unclear one is not guessed", () => {
   assert.deepEqual(useReply(asked("parent_birth_date"), "05/04/1998", card(), year), {});
   assert.ok(useReply(asked("child_name"), " ", card(), {}).problem);
   assert.ok(useReply(asked("leave_out"), "I will handle this child myself", card(), {}).giveUp);
+});
+
+test("the calendar's heading is read as a month", () => {
+  assert.equal(readMonth(" DEC 2026 "), "2026-12");
+  assert.equal(readMonth("March 2026"), "2026-03");
+  assert.equal(readMonth("2026"), null);
+});
+
+test("a sentence is not mistaken for a button", () => {
+  const stop = asked("", ["Continue", "Leave this card"]);
+  assert.ok(isPlainReply(stop, "Continue"));
+  assert.ok(!isPlainReply(stop, "can you add mr1 je and vitamin A"));
+  assert.ok(!isPlainReply(asked("keep_saved", ["Yes, keep", "No"]), "yes but add mr1"));
+  assert.ok(isPlainReply(asked("keep_saved", ["Yes, keep", "No"]), "yes"));
+  assert.ok(isPlainReply(asked("village"), "DEMO TOLA 1")); // she was asked to write it
+});
+
+test("an order changes the doses of the card", () => {
+  const [c, a] = [card(), { leave_out: ["MR-1", "JE-1"] } as Answers];
+  applyOrder({ add: { "MR-1": "2026-12-30" }, leave_out: ["OPV-2"] }, c, a);
+  assert.equal(c.doses["MR-1"], "2026-12-30");
+  assert.deepEqual(a.leave_out, ["JE-1", "OPV-2"]);
 });

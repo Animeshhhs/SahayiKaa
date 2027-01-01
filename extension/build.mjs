@@ -1,8 +1,8 @@
-// Turns the TypeScript files into the two files Chrome loads.
+// Turns the TypeScript files into the files Chrome loads.
 import { build } from "esbuild";
 
 await build({
-  entryPoints: ["src/background.ts", "src/content.ts"],
+  entryPoints: ["src/background.ts", "src/content.ts", "src/live.ts"],
   outdir: "dist",
   bundle: true,
   target: "chrome120",

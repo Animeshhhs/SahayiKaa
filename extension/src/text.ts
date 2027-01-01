@@ -16,6 +16,18 @@ export function readBirthDate(text: string): string | null {
   return `${parts[3]}-${String(month).padStart(2, "0")}-${parts[1].padStart(2, "0")}`;
 }
 
+/** "RI - Children And Pregnant Women | 0 - 49Y (30 Dec 2026) (...)" -> "2026-12-30". */
+export function readSessionDate(heading: string): string | null {
+  const parts = /\((\d{1,2}) ([A-Za-z]{3}) (\d{4})\)/.exec(heading);
+  return parts && readBirthDate(`${parts[1]}-${parts[2]}-${parts[3]}`);
+}
+
+/** The heading of U-WIN's calendar, "DEC 2026" -> "2026-12". */
+export function readMonth(text: string): string | null {
+  const parts = /([A-Za-z]{3})[a-z]* (\d{4})/i.exec(text);
+  return readBirthDate(`1-${parts?.[1]}-${parts?.[2]}`)?.slice(0, 7) ?? null;
+}
+
 export function todayIso(now = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
@@ -28,8 +40,9 @@ export function hideAadhaar(text: string): { shown: string; aadhaar: string } {
   return { shown: text.replace(found[0], "[ID hidden]"), aadhaar: found[0].replace(/\D/g, "") };
 }
 
-/** Whole words only, so a child called Saveeta is not mistaken for a Save button. */
+/** Whole words only, so a child called Saveeta is not mistaken for a Save button. Of the "I hereby
+ * confirm" boxes, the assistant may tick only the one about the OTP. */
 const ONLY_ANM =
-  /\b(submit|verify|save|vaccinate|reject|undo|end session|reset|i hereby confirm|select all doses)\b/i;
+  /\b(submit|verify|save|vaccinate|reject|undo|end session|reset|i hereby confirm(?! that the beneficiary did not receive the one time password))\b/i;
 
 export const isOnlyForAnm = (label: string) => ONLY_ANM.test(label);

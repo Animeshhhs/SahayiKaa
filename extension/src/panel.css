@@ -37,3 +37,18 @@ header strong { font-weight: 700; }
 .options button { padding: 8px 14px; border: 2px solid #0f766e; border-radius: 18px; background: #fff; color: #0f766e; font-weight: 600; text-align: left; }
 .typing { display: flex; gap: 8px; padding: 10px 12px; border-top: 1px solid #d5dedb; }
 input { flex: 1; min-width: 0; padding: 8px 12px; border: 1px solid #94a3a0; border-radius: 8px; background: #fff; color: #1f2937; }
+
+.add-card { margin: 0 12px 10px; padding: 8px 14px; border: 2px dashed #0f766e; border-radius: 8px; background: #fff; color: #0f766e; font-weight: 600; }
+.review b { margin-top: 4px; }
+.line { display: flex; align-items: center; gap: 8px; }
+.line > span:first-child { flex: 0 0 104px; color: #4b5563; font-size: 13px; }
+.line input, .line select { flex: 1; min-width: 0; padding: 6px 8px; border: 1px solid #94a3a0; border-radius: 6px; background: #fff; color: #1f2937; }
+.card .warning { display: block; margin: 2px 0 4px; color: #9a3412; font-weight: 600; }
+.card .warning::before { content: "⚠️ "; }
+.card .plain { padding: 6px 12px; border: 1px solid #0f766e; background: #fff; color: #0f766e; }
+.buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.photos { display: flex; gap: 8px; }
+.card .photo { padding: 0; border: 1px solid #94a3a0; background: #fff; cursor: zoom-in; }
+.photo img { display: block; height: 90px; max-width: 140px; object-fit: contain; }
+.large { position: fixed; z-index: 2147483647; inset: 0; padding: 16px; border: 0; background: #000c; cursor: zoom-out; }
+.large img { max-width: 100%; max-height: 100%; }

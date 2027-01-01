@@ -3,7 +3,20 @@
 import type { ServerCall, ServerReply } from "./server.ts";
 
 const SERVER = "http://localhost:8000";
-const ALLOWED = ["/api/me", "/api/login", "/api/anm/cards", "/api/anm/next-step"];
+const ALLOWED = [
+  "/api/me",
+  "/api/login",
+  "/api/anm/cards",
+  "/api/anm/chat",
+  "/api/anm/cards/done",
+  "/api/anm/next-step",
+  "/api/anm/order",
+  "/api/anm/read-card",
+  "/api/anm/read-card/result",
+];
+
+// Uploaded cards wait in Chrome's memory, never on the disk. This lets content.ts use it.
+chrome.storage.session.setAccessLevel({ accessLevel: "TRUSTED_AND_UNTRUSTED_CONTEXTS" });
 
 async function callServer({ path, body }: ServerCall): Promise<ServerReply> {
   if (!ALLOWED.includes(path)) return { status: 403, data: null };
@@ -16,7 +29,9 @@ async function callServer({ path, body }: ServerCall): Promise<ServerReply> {
     });
     return { status: response.status, data: await response.json() };
   } catch {
-    return { status: 0, data: null }; // the server is off
+    // Either Chrome is blocking us (the ANM can switch off "Site access"), or the server is off.
+    const allowed = await chrome.permissions.contains({ origins: [`${SERVER}/*`] });
+    return { status: 0, data: { blocked: !allowed } };
   }
 }
 
