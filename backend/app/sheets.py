@@ -27,7 +27,7 @@ from sqlalchemy.orm import Session
 from app.config import settings
 from app.db import get_db
 from app.demo_cards import INDIA
-from app.models import GoogleConnection, Role, SheetRow, User
+from app.models import Child, GoogleConnection, Role, SheetRow, User
 from app.playbook import Card
 from app.schedule import next_due
 from app.security import COOKIE_NAME, hash_token, require_role
@@ -44,7 +44,8 @@ SHEETS = "https://sheets.googleapis.com/v4/spreadsheets"
 SCOPE = "https://www.googleapis.com/auth/drive.file"
 
 TAB = "Entries"
-HEADER = ["Entry ID", "Name", "Birth date", "Vaccines", "Date given", "Next due", "Time added"]
+HEADER = ["Entry ID", "Name", "Phone", "Mother's Aadhaar", "Birth date"]
+HEADER += ["Vaccines entered", "Next due", "Last updated"]
 WAITS = [0, 2, 5]  # seconds before each try
 
 
@@ -85,7 +86,7 @@ def google(method: str, url: str, token: str = "", **body) -> dict:
 
 
 def lock_box() -> Fernet:
-    """Encrypts the tokens. The key is made from our secret, which is never in the database."""
+    """Encrypts the tokens and the waiting Aadhaar numbers. The key is made from our secret, which is never in the database."""
     key = hashlib.sha256(b"google tokens" + settings.google_client_secret.encode()).digest()
     return Fernet(base64.urlsafe_b64encode(key))
 
@@ -113,33 +114,51 @@ def create_sheet(token: str) -> str:
     return google("POST", SHEETS, token, json=body)["spreadsheetId"]
 
 
-def ids_in_sheet(token: str, sheet: str) -> set[str]:
-    """The entry IDs that are already there. Refuses a Sheet with other columns."""
-    ranges = urlencode([("ranges", f"{TAB}!A1:G1"), ("ranges", f"{TAB}!A:A")])
+def ids_in_sheet(token: str, sheet: str) -> dict[str, int]:
+    """The entry IDs that are already there, with their line numbers. Refuses a Sheet with other columns."""
+    ranges = urlencode([("ranges", f"{TAB}!A1:H1"), ("ranges", f"{TAB}!A:A")])
     found = google("GET", f"{SHEETS}/{sheet}/values:batchGet?{ranges}", token)["valueRanges"]
     if found[0].get("values") != [HEADER]:
         raise NotWritten("The Sheet's columns were changed, so I did not write anything.")
-    return {line[0] for line in found[1].get("values", []) if line}
+    lines = enumerate(found[1].get("values", []), start=1)
+    return {line[0]: number for number, line in lines if line}
 
 
 def show(day: date | None) -> str:
     return f"{day:%d/%m/%Y}" if day else ""
 
 
+def open_aadhaar(row: SheetRow) -> str:
+    """The full number, as the ANM wants it in her Sheet. Empty if the card had none."""
+    try:
+        return lock_box().decrypt(row.aadhaar.encode()).decode() if row.aadhaar else ""
+    except InvalidToken:  # our secret was changed after the entry was saved
+        raise NotWritten("I can no longer read this entry's Aadhaar number.") from None
+
+
 def write_row(row: SheetRow, connection: GoogleConnection) -> int:
-    """Returns the number of tries. Before every try it looks if the row is already there,
-    because Google may have saved it although its answer never reached us."""
+    """Returns the number of tries. Before every try it looks if the child is already there, from
+    an earlier visit or because Google's answer never reached us. Then it changes that line."""
     now = datetime.now(INDIA)
-    days = [show(row.given), show(row.next_due)]
-    cells = [row.id, row.name, show(row.birth_date), row.vaccines, *days, f"{now:%d/%m/%Y %H:%M}"]
+    person = [row.name, row.phone, open_aadhaar(row), show(row.birth_date)]
+    days = [show(row.next_due), f"{now:%d/%m/%Y %H:%M}"]
+    cells = [row.id, *person, row.vaccines, *days]
     sheet = connection.spreadsheet_id
     # RAW: a name that starts with "=" stays a text and never becomes a formula.
-    address = f"{SHEETS}/{sheet}/values/{quote(f'{TAB}!A:G')}:append?valueInputOption=RAW"
+    values, raw = f"{SHEETS}/{sheet}/values", "valueInputOption=RAW"
     for tries, wait in enumerate(WAITS, start=1):
         time.sleep(wait)
         try:
             token = access_token(connection)
-            if row.id not in ids_in_sheet(token, sheet):
+            line = ids_in_sheet(token, sheet).get(row.id)
+            if line:
+                # None leaves a cell as it is, so a card without Aadhaar does not delete the number.
+                cells = [None if cell == "" else cell for cell in cells]
+                cells[HEADER.index("Next due")] = show(row.next_due)
+                address = f"{values}/{quote(f'{TAB}!A{line}:H{line}')}?{raw}"
+                google("PUT", address, token, json={"values": [cells]})
+            else:
+                address = f"{values}/{quote(f'{TAB}!A:H')}:append?{raw}"
                 google("POST", address, token, json={"values": [cells]})
             return tries
         except TryLater:
@@ -150,26 +169,34 @@ def write_row(row: SheetRow, connection: GoogleConnection) -> int:
 # --- Preparing a row, after U-WIN has the entry ---
 
 
-def prepare_row(card_id: str, card: Card, user: User, db: Session) -> None:
-    """Called when the saved record was read back. It writes nothing to Google."""
-    dates = [day for day in card.doses.values() if day]
-    if card.kind != "child" or not dates:
+def prepare_row(
+    child: Child, card: Card, entered: list[str], aadhaar: str, user: User, db: Session
+) -> None:
+    """Called when the saved record was read back. It writes nothing to Google.
+
+    `entered` are the doses that were not in U-WIN before. Without any, there is nothing to add.
+    """
+    doses = {dose: day.isoformat() if day else None for dose, day in card.doses.items()}
+    doses = {dose: day for dose, day in doses.items() if dose in entered}
+    if not doses:
         return
-    given = max(dates)  # a card cannot have a dose after the session's date
-    # The same card on the same day is the same entry, however often this is called.
-    entry = hashlib.sha256(f"{user.id}:{card_id}:{given}".encode()).hexdigest()[:16]
-    if db.get(SheetRow, entry):
-        return
-    row = SheetRow(
-        id=entry,
-        user_id=user.id,
-        name=card.child_name or f"Baby of {card.mother_name}",
-        birth_date=card.birth_date,
-        vaccines=", ".join(dose for dose, day in card.doses.items() if day == given),
-        given=given,
-        next_due=next_due(card.birth_date, card.doses, given) if card.birth_date else None,
-    )
-    db.add(row)
+    db.flush()  # gives a new child an id
+    entry = hashlib.sha256(f"{user.id}:child:{child.id}".encode()).hexdigest()[:16]
+    row = db.get(SheetRow, entry, with_for_update=True)
+    if row is None:
+        row = SheetRow(id=entry, user_id=user.id, doses={})
+        db.add(row)
+    elif row.doses | doses == row.doses:
+        return  # the same card again
+    row.name, row.phone, row.birth_date = child.name, child.phone, child.birth_date
+    row.doses = row.doses | doses
+    # A card cannot have a dose after the session's date, so the newest one is the day to count from.
+    newest = max((day for day in card.doses.values() if day), default=child.birth_date)
+    row.next_due = next_due(child.birth_date, card.doses, newest)
+    row.added_at = None  # she adds the new doses with one tap
+    # Without our Google secret there is no safe key, so the number is not kept.
+    if aadhaar and settings.google_client_secret:
+        row.aadhaar = lock_box().encrypt(aadhaar.encode()).decode()
 
 
 # --- What the website can call ---
@@ -181,8 +208,7 @@ class RowLine(BaseModel):
     id: str
     name: str
     birth_date: date | None
-    vaccines: str
-    given: date
+    vaccines: str  # with their dates
     next_due: date | None
     added_at: datetime | None
 
@@ -298,6 +324,7 @@ def add_to_sheet(row_id: str, user: Anm, db: Db):
     try:
         tries = write_row(row, connection)
         row.added_at = datetime.now(timezone.utc)
+        row.aadhaar = None  # it is in her Sheet now, so our copy is deleted
         db.commit()
         result = "added"
     except (TryLater, ConnectAgain, NotWritten) as problem:

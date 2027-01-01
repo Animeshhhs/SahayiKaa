@@ -77,7 +77,7 @@ def test_on_the_real_site_she_does_only_what_was_watched_there():
     chosen = {"child_key": CHILD.key}
     assert go("session", **live).action == Action.SEARCH
     seen = {"searched_for": PHONE, "results": [CHILD]}
-    assert go("search_results", **live, **seen).question == "child_key"  # she always confirms
+    assert go("search_results", **live, **seen).action == Action.ADD_TO_SESSION  # one match
     assert go("search_results", None, chosen, **live, **seen).action == Action.ADD_TO_SESSION
     assert go("confirm_mobile", None, chosen, **live).action == Action.RETYPE_MOBILE
 
@@ -87,7 +87,7 @@ def test_on_the_real_site_she_does_only_what_was_watched_there():
     assert go("verify_id", None, chosen, **live).action == Action.CONTINUE
     assert go("verify_details", None, chosen, **live).action == Action.SKIP_OTP
     step = go("verify_details", None, chosen, **live, form={"OTP skipped": "Yes"})
-    assert step.kind == "wait" and "I cannot tick it for you" in step.message
+    assert step.action == Action.TICK_OTP_BOX
     step = go("vaccination", None, chosen, **live, tab="previous")
     assert step.action == Action.TICK_DOSES and list(step.values) == list(OLD_DOSES)
 
@@ -123,7 +123,7 @@ def test_only_the_sessions_date_decides_which_doses_belong_to_it(session):
 
 def test_the_agent_has_no_action_that_saves_or_removes_a_record():
     names = " ".join(Action)
-    for word in ("submit", "save", "vaccinate", "verify", "undo", "reject", "confirm", "end", "all"):
+    for word in ("submit", "save", "vaccinate", "verify", "undo", "reject", "confirm", "end"):
         assert word not in names
 
 
@@ -191,13 +191,12 @@ def test_aadhaar_helps_when_the_mobile_number_is_missing_or_different():
 @pytest.mark.parametrize(
     "results, words, first_option",
     [
-        ([MOTHER, CHILD], "I found Kiran Demo", CHILD.key),
         ([MOTHER, CHILD.model_copy(update={"name": "Kiren Demo"})], "I found", "Kiren Demo|0101"),
-        ([CHILD, CHILD.model_copy(update={"name": "Kirat Demo"})], "2 children", CHILD.key),
+        ([CHILD, CHILD.model_copy(update={"id_last4": "0102"})], "2 children", CHILD.key),
         ([MOTHER, CHILD.model_copy(update={"name": "Zoya"})], "other children", "Zoya|0101"),
     ],
 )
-def test_always_asks_which_child_it_is(results, words, first_option):
+def test_asks_which_child_it_is_unless_exactly_one_name_matches(results, words, first_option):
     step = go("search_results", searched_for=PHONE, results=results)
     assert step.kind == "ask" and words in step.message
     assert step.options[0] == first_option
@@ -219,17 +218,13 @@ def test_shows_who_was_found_and_the_plan(results, question, words):
     assert step.options == ["Yes, start", "Try another phone number"]
 
 
-@pytest.mark.parametrize(
-    "name, words",
-    [("Kiran Demo", "The name matches the card"), ("Kiron Demo", "but the card says Kiran Demo")],
-)
-def test_checks_the_childs_name_in_the_aadhaar_results_first(name, words):
+def test_checks_the_childs_name_in_the_aadhaar_results_first():
     # The whole family is there, with another phone number than the card's.
     family = [row.model_copy(update={"mobile": "5550019999"}) for row in (MOTHER, BABY, CHILD)]
-    family[2].name = name
+    family[2].name = "Kiron Demo"
     seen = {"searched_for": "Aadhaar Card", "results": family}
     step = go("search_results", **seen)
-    assert step.question == "aadhaar_child" and words in step.message
+    assert step.question == "aadhaar_child" and "but the card says Kiran Demo" in step.message
     assert step.options[0] == family[2].key and "None of these" in step.options[-1]
 
     # Her yes adds that child. Her no goes on to the mobile number, as before.
@@ -245,7 +240,7 @@ def test_a_brother_or_sister_in_the_aadhaar_results_is_not_offered_as_the_child(
 
 
 def test_shows_the_plan_when_none_of_the_children_is_right():
-    seen = {"searched_for": PHONE, "results": [MOTHER, CHILD]}
+    seen = {"searched_for": PHONE, "results": [MOTHER, CHILD, CHILD]}
     assert "None of these children" in go("search_results", **seen).options
     step = go("search_results", answers={"not_listed": True}, **seen)
     assert step.question == "register_child"
@@ -444,19 +439,22 @@ def test_skips_the_otp_but_never_ticks_the_statement():
     assert go("verify_id").action == Action.CONTINUE
     assert go("verify_details").action == Action.SKIP_OTP
     form = {"OTP skipped": "Yes"}
-    step = go("verify_details", form=form)
-    assert step.kind == "wait" and "cannot tick" in step.message
+    assert go("verify_details", form=form).action == Action.TICK_OTP_BOX
+    # The ANM took the tick away, because the OTP came. It is not ticked again.
+    step = go("verify_details", answers={"otp_ticked": True}, form=form)
+    assert step.kind == "wait" and "You unticked" in step.message
     form["OTP not received"] = "Yes"
     step = go("verify_details", form=form)
     assert step.values == {"Select Authentication Type": "Year Of Birth", "Year of Birth": "2026"}
     assert "Verify & Continue" in go("verify_details", form=form | step.values).message
 
 
-def test_asks_about_counselling_only_when_u_win_asks():
-    form = {"Whether Counselling has been done?": ""}
-    assert go("verify_details", form=form).question == "counselled"
-    step = go("verify_details", answers={"counselled": "Yes"}, form=form)
-    assert step.values == {"Whether Counselling has been done?": "Yes"}
+def test_hb_and_counselling_are_skipped_without_a_question():
+    form = {"Date Of Hb Testing": "", "Hb Value (g/dL)": "", "Whether Counselling has been done?": ""}
+    assert go("verify_details", form=form).action == Action.SKIP_OTP
+    form |= {"OTP skipped": "Yes", "OTP not received": "Yes"}
+    step = go("verify_details", form=form)
+    assert step.values == {"Select Authentication Type": "Year Of Birth", "Year of Birth": "2026"}
 
 
 @pytest.mark.parametrize("page", ["verified", "vaccination", "vaccinated"])
@@ -485,12 +483,32 @@ def test_enters_older_doses_before_todays():
     assert go("vaccination", tab="previous", ticked=OLD_DOSES).kind == "wait"
 
 
-def test_enters_only_todays_doses_that_are_on_the_card():
+def test_an_eligible_dose_that_is_not_on_the_card_is_ticked_only_after_her_yes():
     seen = {"saved": OLD_DOSES, "dose_states": OPEN | {"RVV-3": "eligible"}}
-    assert go("vaccination", tab="previous", **seen).values == {"tab": "current"}
-    assert set(go("vaccination", **seen).values) == set(TODAY_DOSES)
-    step = go("vaccination", ticked=TODAY_DOSES, **seen)
-    assert step.kind == "wait" and "RVV-3" in step.message
+    step = go("vaccination", tab="previous", **seen)
+    assert step.question == "only_card" and list(step.values) == ["RVV-3"]
+    # No: only the card's doses, one by one.
+    no = {"only_card": True}
+    assert go("vaccination", None, no, tab="previous", **seen).values == {"tab": "current"}
+    step = go("vaccination", None, no, **seen)
+    assert step.action == Action.TICK_DOSES and set(step.values) == set(TODAY_DOSES)
+    step = go("vaccination", None, no, ticked=TODAY_DOSES, **seen)
+    assert step.kind == "wait" and "not given: RVV-3" in step.message
+    # Yes: the extension has written it on the card, so everything is ticked together.
+    seen["saved"] = OLD_DOSES | {"RVV-1": OLD - timedelta(days=30), "RVV-2": OLD}
+    step = go("vaccination", {"doses": CARD.doses | {"RVV-3": TODAY}}, **seen)
+    assert step.action == Action.TICK_ALL_ELIGIBLE and "RVV-3" in step.values
+
+
+def test_select_all_is_not_used_when_she_left_out_an_eligible_dose():
+    step = go("vaccination", None, {"leave_out": ["PCV-1"]}, saved=OLD_DOSES, dose_states=OPEN)
+    assert step.action == Action.TICK_DOSES and set(step.values) == {"OPV-3", "Penta-2"}
+
+
+def test_asks_about_eligible_doses_even_if_the_card_has_nothing_new():
+    seen = {"saved": CARD.doses, "dose_states": {"RVV-1": "eligible"}}
+    assert go("vaccination", **seen).question == "only_card"
+    assert go("vaccination", None, {"only_card": True}, **seen).kind == "done"
 
 
 def test_stops_if_an_extra_dose_is_ticked():
@@ -523,7 +541,7 @@ def test_chooses_the_village_or_tags_the_session_site():
     step = go("vaccination", answers={"outside_village": True}, **seen)
     assert step.action == Action.TAG_TO_SESSION_SITE
     step = go("vaccination", form={"Tag To Session Site": "Yes"}, **seen)
-    assert step.action == Action.TICK_DOSES
+    assert step.action == Action.TICK_ALL_ELIGIBLE
 
 
 def test_asks_when_u_win_does_not_accept_a_dose_today():
@@ -633,10 +651,33 @@ def test_a_first_name_is_enough_to_go_on(on_card, in_uwin):
     child = CHILD.model_copy(update={"name": in_uwin})
     seen = {"searched_for": PHONE, "results": [MOTHER, child]}
     step = go("search_results", {"child_name": on_card}, **seen)
-    assert step.question == "child_key" and "first name matches" in step.message
-    # One yes is enough. She is not asked about the name again.
+    assert "first name matches" in step.message
+    assert (step.action, step.child_key) == (Action.ADD_TO_SESSION, child.key)
+    # The name is not questioned later either.
     step = go("search_results", {"child_name": on_card}, {"child_key": child.key}, **seen)
     assert step.action == Action.ADD_TO_SESSION
+
+
+@pytest.mark.parametrize("searched_for", ["Aadhaar Card", PHONE])
+def test_one_child_with_the_cards_name_needs_no_tap(searched_for):
+    brother = CHILD.model_copy(update={"name": "Rohit Demo", "id_last4": "0102"})
+    seen = {"searched_for": searched_for, "results": [MOTHER, brother, CHILD]}
+    step = go("search_results", **seen)
+    assert (step.action, step.child_key) == (Action.ADD_TO_SESSION, CHILD.key)
+    assert step.values == {"person": CHILD.key} and "I found Kiran Demo" in step.message
+    # Already in the session: it is opened from there, and not added twice.
+    step = go("search_results", session_rows=[with_status("Scheduled")], **seen)
+    assert (step.action, step.child_key) == (Action.CLEAR_SEARCH, CHILD.key)
+    assert go("search_results", slots_left=0, **seen).kind == "stop"
+
+
+def test_she_chooses_the_child_herself_after_a_wrong_birth_date_or_her_own_no():
+    wrong = go("vaccination", person_birth_date=BORN + timedelta(days=1))
+    assert (wrong.kind, wrong.question) == ("stop", "wrong_child")
+    seen = {"searched_for": PHONE, "results": [MOTHER, CHILD]}
+    for answers in ({"wrong_child": True}, {"not_in_aadhaar": True}):
+        step = go("search_results", answers=answers, **seen)
+        assert step.question == "child_key" and "None of these children" in step.options
 
 
 def test_two_children_with_the_same_first_name_are_both_shown():
@@ -685,3 +726,50 @@ def test_the_success_page_of_older_doses_is_not_mistaken_for_a_wrong_record():
     assert step.kind == "stop" and "Still to enter: OPV-3" in step.message
     assert "Undo" not in step.message
     assert go("vaccinated", {"doses": OLD_DOSES}, review=OLD_DOSES).kind == "done"
+
+
+# ---------- Names: the ANM's own rule ----------
+
+
+@pytest.mark.parametrize(
+    "in_uwin, on_card, valid",
+    [
+        ("Kiran Kumari", "Kiran", True),
+        ("Kiran Kumari", "KIRAN", True),
+        ("Kiran Kumari", "kiran", True),
+        ("Kiran Kumari", "KiRaN", True),
+        ("Kiran Kumari", "  Kiran ", True),
+        ("Rahul Sharma", "RAHUL", True),
+        ("Priya Singh", "Priya", True),
+        ("Amit Kumar", "Amit Kumar", True),
+        ("Kiran Kumari", "Riya", False),
+        ("Kiran Kumari", "Kir", False),
+        ("Kiran Kumari", "Kumari", False),
+    ],
+)
+def test_a_first_name_on_the_card_is_enough(in_uwin, on_card, valid):
+    card = {"child_name": on_card}
+    row = CHILD.model_copy(update={"name": in_uwin, "status": "Scheduled"})
+    # Chosen from the search results: no second question about the name.
+    asked = go("session", card, {"child_key": row.key}, session_rows=[row])
+    assert (asked.action == Action.OPEN_PERSON) == valid
+    assert (asked.question == "different_name_ok") != valid
+    # Just registered by the ANM on the real site: found, not registered again.
+    live = {"site": "live", "live_allowed": True, "session_rows": [row]}
+    step = go("session", card, NEW, **live)
+    assert (step.action == Action.OPEN_PERSON) == valid
+    assert ("register the family yourself" in step.message) != valid
+    # And the open record is accepted too.
+    opened = go("verified", card, NEW, person_name=in_uwin)
+    assert (opened.action == Action.CONTINUE) == valid
+
+
+def test_the_brother_she_refused_is_not_opened_after_registration():
+    """The card says Kiran. She said that Kiran Mala is not the child."""
+    twin = CHILD.model_copy(update={"name": "Kiran Mala", "status": "Scheduled"})
+    answers = NEW | {"not_listed": True}
+    live = {"site": "live", "live_allowed": True, "session_rows": [twin]}
+    step = go("session", {"child_name": "Kiran"}, answers, **live)
+    assert step.kind == "stop" and "open the right child yourself" in step.message
+    chosen = {"child_key": "Kiran Bala|0101"}
+    assert go("verified", {"child_name": "Kiran"}, chosen, person_name="Kiran Mala").kind == "stop"

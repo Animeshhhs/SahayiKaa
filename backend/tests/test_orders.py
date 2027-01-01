@@ -9,7 +9,7 @@ from app import agents
 from app.config import settings
 from app.models import Role
 from app.orders import Work, vaccines_in
-from app.tools import Context, dispatch
+from app.tools import Context, dispatch, read_day
 
 SESSION = "2026-12-30"
 OPEN = {"MR-1": "eligible", "JE-1": "eligible", "Vit A-1": "eligible", "OPV - Booster": "eligible"}
@@ -127,3 +127,8 @@ def test_only_an_anm_can_give_orders(client, login):
     login("asha")
     body = {"text": "add mr1", "work": WORK}
     assert client.post("/api/anm/order", json=body).status_code == 403
+
+
+def test_a_short_year_gets_20_in_front():
+    assert read_day("14/06/26", None) == date(2026, 6, 14)
+    assert read_day("31/02/26", None) is None

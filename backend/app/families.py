@@ -8,7 +8,7 @@ from sqlalchemy.orm import Session
 
 from app.demo_cards import INDIA
 from app.models import Child, Contact, User
-from app.playbook import Card, Doses, alike
+from app.playbook import Card, Doses, equal_name, same_name
 from app.schedule import DueDose, due_doses
 
 VISITS = {
@@ -71,31 +71,47 @@ def children_of(user: User, db: Session) -> list[FamilyChild]:
     return sorted(lines, key=lambda line: (ORDER.index(line.status), line.name))
 
 
-def record_doses(card: Card, user: User, db: Session) -> None:
+def find_child(family: list[Child], name: str) -> Child | None:
+    """The same child from an earlier visit. `family` has the same phone and birth date.
+
+    The name comes from U-WIN, so it is spelled the same every time. Twins have different names
+    there, so a name that is only similar is never enough.
+    """
+    exact = [child for child in family if equal_name(child.name, name)]
+    first_name = [child for child in family if same_name(child.name, name)]
+    if exact or len(first_name) == 1:
+        return (exact or first_name)[0]
+    # A newborn is "Baby of Lata" until the child gets a name.
+    if len(family) == 1 and family[0].name.lower().startswith("baby of"):
+        return family[0]
+    return None
+
+
+def record_doses(card: Card, user: User, db: Session) -> Child | None:
     """The ANM's entry is saved in U-WIN, so the ASHA's list must know the new doses."""
     if card.kind != "child" or not (card.phone and card.birth_date):
-        return
+        return None
     same_family = select(Child).where(
         Child.area == user.area, Child.phone == card.phone, Child.birth_date == card.birth_date
     )
-    # Twins share the phone and the birth date, so the name must also fit.
-    family = list(db.scalars(same_family))
-    exact = [c for c in family if c.name.casefold() == card.child_name.casefold()]
-    close = [c for c in family if alike(c.name, card.child_name)]
-    child = exact[0] if exact else close[0] if len(close) == 1 else None
+    name = card.child_name or f"Baby of {card.mother_name}"
+    child = find_child(list(db.scalars(same_family)), name)
     if child is None:
         child = Child(
             area=user.area,
-            name=card.child_name or f"Baby of {card.mother_name}",
+            name=name,
             mother_name=card.mother_name,
             phone=card.phone,
             birth_date=card.birth_date,
             doses={},
         )
         db.add(child)
+    elif child.name.lower().startswith("baby of") or len(name.split()) > len(child.name.split()):
+        child.name = name  # the baby got a name, or the last name is known now
     new = {dose: day.isoformat() if day else None for dose, day in card.doses.items()}
     # A known date is never replaced by "not known".
     child.doses = child.doses | {d: day for d, day in new.items() if day or d not in child.doses}
+    return child
 
 
 def write_sms(child: FamilyChild, language: str) -> str:

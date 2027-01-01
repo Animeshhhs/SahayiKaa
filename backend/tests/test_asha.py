@@ -7,7 +7,7 @@ from app import agents
 from app.config import settings
 from app.families import demo_children, today_in_india
 from app.models import Child
-from app.schedule import add_months, due_date, due_doses
+from app.schedule import LAST_DOSES, add_months, due_date, due_doses, next_due
 
 BORN = date(2026, 1, 1)
 BIRTH = {"BCG": BORN, "OPV-0": BORN, "Hep B-0": BORN}
@@ -124,7 +124,7 @@ def test_no_sms_when_nothing_is_due_or_with_an_aadhaar_number(client, login, vil
 def finish(client, **changes):
     today = today_in_india()
     card = {
-        "child_name": "Ishan Demo",  # spelled differently on the card
+        "child_name": "ISHAAN",  # a first name is enough
         "phone": "5550030002",
         "birth_date": (today - timedelta(weeks=6)).isoformat(),
         "doses": {"Penta-1": today.isoformat(), "BCG": None},
@@ -148,6 +148,18 @@ def test_a_new_child_is_added_and_a_twin_is_not_mixed_up(client, login, db, vill
     finish(client, child_name="Zoya Demo")
     assert db.query(Child).filter_by(name="Zoya Demo", area="Test Village").count() == 1
     assert "Penta-1" not in db.get(Child, village["Ishaan Demo"]).doses
+    # Similar names are not enough: these are twins.
+    finish(client, child_name="Ishan Demo")
+    assert db.query(Child).filter_by(name="Ishan Demo", area="Test Village").count() == 1
+
+
+def test_a_baby_keeps_one_line_after_getting_a_name(client, login, db, village):
+    login("anm")
+    family = {"phone": "5550039999", "mother_name": "Lata Demo"}
+    for name in ("", "Baby of Lata Demo", "Rohan", "Rohan Demo", "ROHAN"):
+        finish(client, child_name=name, **family)
+    [child] = db.query(Child).filter_by(phone="5550039999").all()
+    assert child.name == "Rohan Demo"
 
 
 # --- The follow-up agent ---
@@ -205,3 +217,12 @@ def test_the_agent_cannot_reach_another_village_or_the_anms_tools(chat, db):
     )
     assert answer["tools"] == ["draft_sms (blocked)", "fill_entry (blocked)"]
     assert answer["sms"] == ""
+
+
+def test_a_child_with_the_five_last_doses_is_fully_vaccinated():
+    given = {dose: add_months(BORN, 16) for dose in LAST_DOSES}
+    for day in (add_months(BORN, 24), add_months(BORN, 60)):  # Vit A-3, and DPT Booster-2
+        assert due_doses(BORN, given, day) == [] and next_due(BORN, given, day) is None
+    # One of the five is missing, so the reminders go on.
+    del given["MR-2"]
+    assert "Vit A-3" in [dose.dose for dose in due_doses(BORN, given, add_months(BORN, 24))]

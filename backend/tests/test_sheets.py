@@ -51,7 +51,12 @@ class PretendGoogle:
         problem = self.problems.pop(0) if self.problems else None
         if isinstance(problem, int):
             return reply(problem)
-        lines += json["values"]
+        if method == "PUT":  # null leaves a cell as it is, as in the real Google
+            number = int(url.split("%21A")[1].split("%3A")[0]) - 1
+            new = json["values"][0]
+            lines[number] = [old if cell is None else cell for old, cell in zip(lines[number], new)]
+        else:
+            lines += json["values"]
         if problem == "lost":  # Google saved the row, but its answer never came
             raise httpx.ReadTimeout("slow")
         return reply(200)
@@ -77,15 +82,16 @@ def connect(client):
     return client.post("/api/anm/sheets/connect", json={"code": "once", "state": state})
 
 
-def finish_card(client, card_id="card", name="Meera Demo"):
+def finish_card(client, card_id="card", name="Meera Demo", aadhaar="100000000188", **more):
     today = today_in_india()
     born = today - timedelta(weeks=10)
     doses = {"BCG": str(born), "Penta-1": str(born + timedelta(weeks=6))}
-    doses |= {"OPV-2": str(today), "Penta-2": str(today)}
+    doses |= {"OPV-2": str(today), "Penta-2": str(today)} | more.get("doses", {})
+    entered = more.get("entered", ["OPV-2", "Penta-2"])
     card = {"child_name": name, "phone": "5550010088", "birth_date": str(born), "doses": doses}
-    body = {"id": card_id, "card": card}
+    body = {"id": card_id, "card": card, "aadhaar": aadhaar, "entered": entered}
     assert client.post("/api/anm/cards/done", json=body).status_code == 200
-    return page(client)["rows"][0]["id"]
+    return next((row["id"] for row in page(client)["rows"] if row["name"] == name), None)
 
 
 @pytest.fixture
@@ -112,8 +118,31 @@ def test_nothing_is_written_before_her_tap(client, google, ready):
     assert add(client, ready).status_code == 204
     line = google.lines["sheet1"][1]
     today = f"{today_in_india():%d/%m/%Y}"
-    assert line[:2] == [ready, "Meera Demo"] and line[3:5] == ["OPV-2, Penta-2", today]
+    assert len(line) == len(sheets.HEADER)
+    assert line[:4] == [ready, "Meera Demo", "5550010088", "100000000188"]
+    assert line[5] == f"OPV-2 ({today}), Penta-2 ({today})", "only what was entered now"
     assert page(client)["rows"][0]["added_at"]
+
+
+def test_a_later_visit_changes_the_childs_own_row(client, google, ready):
+    add(client, finish_card(client, "other", "Kiran Demo"))
+    add(client, ready)
+    # The card of the next visit has no Aadhaar number, and an older dose was missing in U-WIN.
+    born = today_in_india() - timedelta(weeks=10)
+    old = {"RVV-1": str(born + timedelta(weeks=6))}
+    assert finish_card(client, "next", aadhaar="", doses=old, entered=["RVV-1"]) == ready
+    row = next(row for row in page(client)["rows"] if row["id"] == ready)
+    assert row["added_at"] is None, "nothing is changed in the Sheet before her tap"
+    google.problems = ["lost"]
+    assert add(client, ready).status_code == 204
+    header, kiran, meera = google.lines["sheet1"]
+    assert (kiran[1], meera[1], meera[3]) == ("Kiran Demo", "Meera Demo", "100000000188")
+    assert meera[5].startswith("RVV-1 (") and "OPV-2 (" in meera[5] and "BCG" not in meera[5]
+
+
+def test_no_row_when_every_dose_was_already_in_uwin(client, login, google):
+    login("anm")
+    assert finish_card(client, entered=[]) is None
 
 
 def test_the_same_entry_is_prepared_and_added_only_once(client, google, ready):
@@ -167,6 +196,25 @@ def test_the_token_is_encrypted_and_logs_have_no_names(client, db, google, ready
     assert "Meera" not in caplog.text and SECRET_TOKEN not in caplog.text
 
 
+def test_our_copy_of_the_aadhaar_is_encrypted_and_then_deleted(client, db, google, ready, caplog):
+    caplog.set_level(logging.INFO)
+    row = db.query(SheetRow).one()
+    assert row.aadhaar and "100000000188" not in row.aadhaar
+    assert "100000000188" not in client.get("/api/anm/sheets").text
+    google.problems = [500, 500, 500]
+    add(client, ready)
+    assert row.aadhaar, "it is still needed for the next try"
+    add(client, ready)
+    assert row.aadhaar is None and "100000000188" not in caplog.text
+
+
+def test_a_card_without_aadhaar_or_without_our_google_secret(client, db, google, ready, monkeypatch):
+    add(client, finish_card(client, "none", "Kiran Demo", aadhaar=""))
+    assert google.lines["sheet1"][1][3] == ""
+    monkeypatch.setattr(settings, "google_client_secret", "")
+    assert db.get(SheetRow, finish_card(client, "early", "Tara Demo")).aadhaar is None
+
+
 def test_disconnecting_forgets_the_token(client, db, google, ready):
     assert client.delete("/api/anm/sheets/connect").status_code == 204
     assert sheets.REVOKE in google.sent
@@ -188,7 +236,7 @@ def test_only_the_anm_and_only_her_own_rows(client, login, db, google):
     login("asha")
     assert client.get("/api/anm/sheets").status_code == add(client, "x").status_code == 403
     today = today_in_india()
-    db.add(SheetRow(id="hers", user_id=2, name="Other", vaccines="BCG", given=today))
+    db.add(SheetRow(id="hers", user_id=2, name="Other", doses={"BCG": str(today)}))
     db.commit()
     login("anm")
     assert page(client)["rows"] == [] and add(client, "hers").status_code == 404

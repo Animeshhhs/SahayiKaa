@@ -19,6 +19,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.card_reader import CardResult, Photos, ReadingFailed, read_card
@@ -171,10 +172,17 @@ def remove_upload(upload_id: str, user: Anm):
 @router.post("/uploads/{upload_id}/approve", status_code=204)
 def approve_upload(upload_id: str, body: CheckedCard, user: Anm, db: Db):
     """The ANM has checked the card. Save it and forget the photos."""
+    saved = db.get(SavedCard, upload_id)
+    if saved and saved.user_id == user.id:
+        return  # she pressed twice, and the first press saved it
     my_upload(upload_id, user)
     # The same id is used, so pressing twice cannot save the card twice.
     db.add(SavedCard(id=upload_id, user_id=user.id, details=body.card.model_dump(mode="json")))
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:  # both presses came at the same moment, and the other one saved it
+        db.rollback()
+        return
     if body.aadhaar:
         _aadhaars[upload_id] = body.aadhaar
     _uploads.pop(upload_id, None)
@@ -236,6 +244,8 @@ class DoneCard(CardId):
     # As it was filled: with her corrections, and without the doses that she left out.
     # Cards added in the chat are not in the database, so they always send this.
     card: Card | None = None
+    aadhaar: str = Field(default="", pattern=r"^(\d{12})?$")  # the mother's, for the Sheet
+    entered: list[str] = []  # the doses that U-WIN did not have before, for the Sheet
 
 
 @router.post("/cards/done", response_model=CardId)
@@ -245,8 +255,10 @@ def card_done(body: DoneCard, user: Anm, db: Db):
         saved = my_card(body.id, user, db)
         saved.done_at = saved.done_at or datetime.now(timezone.utc)
     if body.card:
-        record_doses(body.card, user, db)
-        prepare_row(body.id, body.card, user, db)
+        child = record_doses(body.card, user, db)
+        if child:
+            aadhaar = body.aadhaar or _aadhaars.get(body.id, "")
+            prepare_row(child, body.card, body.entered, aadhaar, user, db)
     db.commit()
     _aadhaars.pop(body.id, None)
     return {"id": body.id}

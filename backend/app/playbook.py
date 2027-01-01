@@ -73,7 +73,8 @@ class Answers(BaseModel):
     """What the ANM has answered so far. None means she has not been asked."""
 
     phone_ok: bool = False  # she chose between the card's number and U-WIN's number
-    child_key: str | None = None  # the person she chose from the search results
+    child_key: str | None = None  # the child in the search results, chosen by her or by name
+    wrong_child: bool = False  # that child had another birth date, so now she chooses
     different_name_ok: bool = False  # she confirmed a child whose name differs from the card
     not_listed: bool = False  # none of the children found is the one on the card
     not_in_aadhaar: bool = False  # the same, but only for the Aadhaar search
@@ -82,11 +83,13 @@ class Answers(BaseModel):
     parent_is_new: bool = False
     parent_birth_year: str | None = None
     parent_birth_date: date | None = None  # only if U-WIN asks for the mother's full date
+    only_card: bool = False  # eligible doses that are not on the card were not given
+    # Not an answer: the extension notes that the agent has ticked the "OTP not received" box.
+    otp_ticked: bool = False
     # Not an answer: the extension notes the mother that the Aadhaar search found.
     mother: Row | None = None
     guardian_is_mother: bool | None = None
     pvtg: str | None = None
-    counselled: str | None = None
     outside_village: bool | None = None
     leave_out: list[str] = Field(default_factory=list)  # doses she decided to skip
     # Doses with another date in U-WIN than on the card. She said to go on with U-WIN's date.
@@ -164,9 +167,11 @@ class Action(StrEnum):
     OPEN_PERSON = "open_person"
     CONTINUE = "continue"
     SKIP_OTP = "skip_otp"
+    TICK_OTP_BOX = "tick_otp_box"
     OPEN_TAB = "open_tab"
     TAG_TO_SESSION_SITE = "tag_to_session_site"
     TICK_DOSES = "tick_doses"
+    TICK_ALL_ELIGIBLE = "tick_all_eligible"
 
 
 class Step(BaseModel):
@@ -181,6 +186,7 @@ class Step(BaseModel):
     action: Action | None = None
     values: dict[str, str | None] = Field(default_factory=dict)
     question: str = ""  # which field of Card or Answers the reply fills in
+    child_key: str = ""  # the child found by name, for the extension to remember
     options: list[str] = Field(default_factory=list)
     progress: str = ""  # for example "Step 1 of 3: Mother"; empty means no change
 
@@ -217,8 +223,13 @@ def alike(first: str, second: str) -> bool:
     return SequenceMatcher(None, first.lower(), second.lower()).ratio() >= 0.75
 
 
+def equal_name(first: str, second: str) -> bool:
+    """The whole name is the same. Capital letters and extra spaces never matter."""
+    return first.lower().split() == second.lower().split()
+
+
 def same_name(first: str, second: str) -> bool:
-    """True also when one of them has no last name, e.g. Kiran and Kiran Demo."""
+    """True also when one of them has no last name, e.g. KIRAN and Kiran Demo."""
     short, long = sorted((first.lower().split(), second.lower().split()), key=len)
     return bool(short) and short[0] == long[0] and set(short) <= set(long)
 
@@ -323,13 +334,21 @@ def check_person(card: Card, answers: Answers, screen: Screen) -> Step | None:
     if not screen.person_name or (must_have_date and not screen.person_birth_date):
         return stop("I cannot read whose record is open, so I have stopped.")
     if screen.person_birth_date and screen.person_birth_date != card.birth_date:
-        return stop(
+        wrong = stop(
             f"Wrong child? U-WIN shows birth date {show(screen.person_birth_date)}, "
-            f"but the card says {show(card.birth_date)}. I have not filled anything."
+            f"but the card says {show(card.birth_date)}. I have not filled anything. "
+            "To choose another child, please close this record and press Continue."
         )
-    chosen = answers.child_key.split("|")[0] if answers.child_key else card.child_name
-    if chosen and screen.person_name != chosen:
-        return stop(f"You chose {chosen}, but {screen.person_name} is open. Please close this record.")
+        wrong.question = "wrong_child"
+        return wrong
+    if answers.child_key:
+        chosen = answers.child_key.split("|")[0]
+        fits = equal_name(screen.person_name, chosen)
+    else:
+        chosen = card.child_name
+        fits = not chosen or same_name(screen.person_name, chosen)
+    if not fits:
+        return stop(f"This card is for {chosen}, but {screen.person_name} is open. Please close this record.")
     return None
 
 
@@ -347,11 +366,20 @@ def on_session(card: Card, answers: Answers, screen: Screen) -> Step:
     if answers.child_key:
         found = [row for row in screen.session_rows if row.key == answers.child_key]
     elif answers.child_is_new:
-        found = [
-            row
-            for row in screen.session_rows
-            if is_child(row) and row.name == card.child_name and row.mobile == card.phone
-        ]
+        family = [r for r in screen.session_rows if is_child(r) and r.mobile == card.phone]
+        found = [row for row in family if equal_name(row.name, card.child_name)]
+        similar = [row for row in family if same_name(row.name, card.child_name)]
+        if similar and not found:
+            # Kiran on the card, and now Kiran Demo in U-WIN. But if she said "none of these"
+            # before, it could be the brother or sister that she meant, so she opens the child.
+            if not (answers.not_listed or answers.not_in_aadhaar):
+                found = similar
+            elif screen.site != "practice":
+                return stop(
+                    f"{listed(row.name for row in similar)} is in this session. If you have "
+                    "registered the child, please open the right child yourself. If not, "
+                    "register the child first. Then press Continue."
+                )
     else:
         found = []
 
@@ -412,6 +440,14 @@ def on_search_results(card: Card, answers: Answers, screen: Screen) -> Step:
             return act(Action.ADD_TO_SESSION, message, {"person": same[0].key})
     if answers.child_is_new:
         return act(Action.CLEAR_SEARCH, "Closing the search.")
+    child = only_match(card, answers, screen)
+    if child:
+        # No tap is needed. The birth date is checked later, on the vaccines page.
+        part = "name" if equal_name(child.name, card.child_name) else "first name"
+        step = on_search_results(card, answers.model_copy(update={"child_key": child.key}), screen)
+        step.child_key = child.key
+        step.message = f"✅ I found {child.name}. The {part} matches the card. {step.message}"
+        return step
     if screen.searched_for == "Aadhaar Card":
         return after_aadhaar_search(card, answers, screen)
     if screen.searched_for != card.phone:
@@ -426,6 +462,19 @@ def name_on_card(card: Card) -> str:
     return card.child_name or f"Baby of {card.mother_name}"
 
 
+def only_match(card: Card, answers: Answers, screen: Screen) -> Row | None:
+    """The child, if exactly one child in the results has the card's name.
+
+    She chooses herself if the baby has no name, or if she already refused a child.
+    """
+    if answers.not_listed or answers.not_in_aadhaar or answers.wrong_child:
+        return None
+    if screen.searched_for not in ("Aadhaar Card", card.phone):
+        return None  # these are the results of another number
+    same = [r for r in screen.results if is_child(r) and same_name(r.name, card.child_name)]
+    return same[0] if len(same) == 1 else None
+
+
 def likely_children(card: Card, screen: Screen) -> list[Row]:
     """The children in the results whose name is like the one on the card."""
     name = name_on_card(card)
@@ -437,7 +486,7 @@ def ask_which_child(card: Card, screen: Screen, question: str, more: list[str]) 
     name = name_on_card(card)
     children = [row for row in screen.results if is_child(row)]
     likely = likely_children(card, screen)
-    if len(likely) == 1 and likely[0].name.lower() == name.lower():
+    if len(likely) == 1 and equal_name(likely[0].name, name):
         message = f"✅ I found {likely[0].name}. The name matches the card. Is this the child?"
     elif len(likely) == 1 and same_name(likely[0].name, name):
         message = (
@@ -452,7 +501,7 @@ def ask_which_child(card: Card, screen: Screen, question: str, more: list[str]) 
         message = f"{len(likely)} children here look like {name}. Which one is it?"
     else:
         message = f"I did not find {name}, but this family has other children. Is it one of them?"
-    # She always confirms, because families share numbers and twins have similar names.
+    # She chooses, because families share numbers and twins have similar names.
     others = [row for row in children if row not in likely]
     options = [row.key for row in likely + others]
     return ask(question, message, options + more)
@@ -461,7 +510,7 @@ def ask_which_child(card: Card, screen: Screen, question: str, more: list[str]) 
 def find_mother(card: Card, answers: Answers, adults: list[Row]) -> Row | None:
     """The mother, if it is certain which of these adults she is."""
     name = answers.mother.name if answers.mother else card.mother_name
-    exact = [row for row in adults if row.name.lower() == name.lower()]
+    exact = [row for row in adults if equal_name(row.name, name)]
     found = exact or [row for row in adults if same_name(row.name, name)]
     return found[0] if len(found) == 1 else None
 
@@ -520,7 +569,7 @@ def on_registration(card: Card, answers: Answers, screen: Screen) -> Step:
     if len(screen.members) >= 10:
         return stop("10 people already use this mobile number, so U-WIN will not accept another.")
 
-    same_child = [r for r in screen.members if card.child_name and r.name == card.child_name]
+    same_child = [r for r in screen.members if card.child_name and equal_name(r.name, card.child_name)]
     if same_child:
         return stop(f"{card.child_name} is already registered with this number. Please search again.")
 
@@ -538,7 +587,7 @@ def on_registration(card: Card, answers: Answers, screen: Screen) -> Step:
         return register_child(card, answers.model_copy(update=known), screen)
 
     # Never offer to register a mother who is already in U-WIN.
-    just_added = answers.parent_is_new and any(r.name == card.mother_name for r in adults)
+    just_added = answers.parent_is_new and any(equal_name(r.name, card.mother_name) for r in adults)
     found = answers.mother is not None and answers.mother.mobile == card.phone
     if adults and (just_added or found or not answers.parent_is_new):
         return ask(
@@ -647,26 +696,26 @@ def on_verify_details(card: Card, answers: Answers, screen: Screen) -> Step:
     if wrong:
         return wrong
 
-    counselling = "Whether Counselling has been done?"
-    if counselling in screen.form:  # not every child has this question
-        if not answers.counselled:
-            return ask("counselled", "Has counselling been done?", ["Yes", "No"])
-        if screen.form[counselling] != answers.counselled:
-            return act(Action.FILL_FORM, "Filling counselling.", {counselling: answers.counselled})
-
+    # The Hb date, the Hb value and counselling are not mandatory, so they are always left empty.
     if screen.form.get("OTP skipped") != "Yes":
         return act(Action.SKIP_OTP, "Pressing skip OTP.")
     if screen.form.get("OTP not received") != "Yes":
-        return wait(
-            "Please read the OTP statement and tick the box if it is true. I cannot tick it for you."
-        )
+        if answers.otp_ticked:  # the ANM took the tick away, so it is not put back
+            return wait(
+                "You unticked the OTP box, so I have left it. If the OTP came, please type it and "
+                "press Verify & Continue. If it did not come, tick the box again."
+            )
+        return act(Action.TICK_OTP_BOX, "Ticking that the OTP was not received.")
     year = {
         "Select Authentication Type": "Year Of Birth",
         "Year of Birth": str(card.birth_date.year),
     }
     if not filled(year, screen):
         return act(Action.FILL_FORM, "Filling the child's year of birth.", year)
-    return wait("Please press Verify & Continue.")
+    return wait(
+        "I ticked that the OTP was not received, and filled the year of birth. Please check and "
+        "press Verify & Continue. If the OTP did come, untick the box first."
+    )
 
 
 def on_verified(card: Card, answers: Answers, screen: Screen) -> Step:
@@ -713,6 +762,20 @@ def on_vaccination(card: Card, answers: Answers, screen: Screen) -> Step:
             return act(Action.OPEN_TAB, "Opening Previous Vaccination.", {"tab": "previous"})
         return tick(previous, screen, "Please check the older doses and press Save & Continue.")
 
+    # Eligible only means that the dose is due. The ANM knows if it was given, so she says it once.
+    # After a yes, the extension writes these doses on the card like all the others.
+    eligible = [code for code, state in screen.dose_states.items() if state == "eligible"]
+    due = [code for code in eligible if code not in [*current, *answers.leave_out]]
+    if due and not answers.only_card:
+        step = ask(
+            "only_card",
+            f"U-WIN also shows these doses as eligible, but the card does not have them: "
+            f"{listed(due)}. Were they given on {show(screen.session_date)}?",
+            ["Yes, all were given", "No, only the card's doses"],
+        )
+        step.values = as_values(dict.fromkeys(due, screen.session_date))
+        return step
+
     if not current:
         return Step(kind="done", message=finish("Every dose on the card is already in U-WIN.", card, answers, screen))
 
@@ -731,12 +794,15 @@ def on_vaccination(card: Card, answers: Answers, screen: Screen) -> Step:
     if place:
         return place
 
-    # Doses that are due but not on the card are never ticked. She is only told about them.
-    due = [c for c, state in screen.dose_states.items() if state == "eligible" and c not in current]
     message = f"Please check the doses of {show(screen.session_date)} and press Save & Continue."
     if due:
-        message += f" U-WIN also shows {listed(due)} as due. Not ticked, because the card does not have it."
-    return tick(current, screen, message)
+        message += f" Not ticked, because it was not given: {listed(due)}."
+    step = tick(current, screen, message)
+    # The select-all box ticks every eligible dose, so it is not used if one was left out.
+    if step.action == Action.TICK_DOSES and set(current) == set(eligible):
+        step.action = Action.TICK_ALL_ELIGIBLE
+        step.message = f"Ticking all eligible doses: {listed(current)}."
+    return step
 
 
 def opens_later(code: str, entering: Doses) -> bool:
@@ -870,9 +936,11 @@ LIVE_ACTIONS = (
     Action.OPEN_PERSON,
     Action.CONTINUE,
     Action.SKIP_OTP,
-    Action.FILL_FORM,  # only the birth year and counselling, because registration is not a live page
+    Action.TICK_OTP_BOX,
+    Action.FILL_FORM,  # only the birth year, because registration is not a live page
     Action.OPEN_TAB,
     Action.TICK_DOSES,
+    Action.TICK_ALL_ELIGIBLE,
 )
 
 

@@ -110,19 +110,30 @@ class GoogleConnection(Base):
 
 
 class SheetRow(Base):
-    """A saved U-WIN entry that the ANM can add to her Sheet."""
+    """One child in the ANM's Sheet. A later visit changes this row and never adds another."""
 
     __tablename__ = "sheet_rows"
 
     id: Mapped[str] = mapped_column(String(16), primary_key=True)  # also written in the Sheet
     user_id: Mapped[int] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(100))
+    phone: Mapped[str] = mapped_column(String(10), default="", server_default="")
+    # The mother's. Encrypted, and deleted as soon as the row is in the Sheet.
+    aadhaar: Mapped[str | None] = mapped_column(String(200))
     birth_date: Mapped[date | None] = mapped_column(Date)
-    vaccines: Mapped[str] = mapped_column(String(300))
-    given: Mapped[date] = mapped_column(Date)
+    # Only the doses that the assistant entered, like {"OPV-1": "2026-04-10"}.
+    doses: Mapped[dict] = mapped_column(JSON, default=dict, server_default="{}")
     next_due: Mapped[date | None] = mapped_column(Date)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=lambda: datetime.now(timezone.utc)
     )
-    # Set only after Google confirms the row.
+    # Set only after Google confirms the row. Empty again when there are new doses to add.
     added_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+    @property
+    def vaccines(self) -> str:
+        """For example "OPV-1 (10/04/2026), MR-1 (30/12/2026)", the oldest first."""
+        days = sorted(self.doses.items(), key=lambda dose: dose[1] or "")
+        return ", ".join(
+            f"{dose} ({date.fromisoformat(day):%d/%m/%Y})" if day else dose for dose, day in days
+        )

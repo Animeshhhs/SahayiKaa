@@ -9,7 +9,7 @@ from app.security import COOKIE_NAME
 def test_login_returns_the_user_without_the_password_hash(client, login):
     response = login("anm")
     assert response.status_code == 200
-    assert response.json() == {"full_name": "Test anm", "role": "anm", "area": "Test Village"}
+    assert response.json() == {"id": 1, "full_name": "Test anm", "role": "anm", "area": "Test Village"}
     assert client.get("/api/me").json()["role"] == "anm"
 
 

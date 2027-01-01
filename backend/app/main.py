@@ -46,6 +46,7 @@ class UserResponse(BaseModel):
 
     model_config = ConfigDict(from_attributes=True)
 
+    id: int  # the extension keeps each ANM's cards apart with it
     full_name: str
     role: Role
     area: str

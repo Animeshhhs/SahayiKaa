@@ -251,8 +251,8 @@ def pretend_reading() -> CardReading:
     today = datetime.now(INDIA).date()
     born = today - timedelta(weeks=10)
 
-    def on(codes: str, day) -> list[DoseRead]:
-        return [DoseRead(dose=code, date=f"{day:%d/%m/%Y}") for code in codes.split(", ")]
+    def on(codes: str, day) -> list[DoseRead]:  # with a short year, as on most cards
+        return [DoseRead(dose=code, date=f"{day:%d/%m/%y}") for code in codes.split(", ")]
 
     return CardReading(
         is_vaccine_card=True,

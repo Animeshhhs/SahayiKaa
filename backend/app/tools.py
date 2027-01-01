@@ -185,6 +185,8 @@ def read_day(text: str, session_date: date | None) -> date | None:
         if session_date is None:
             return None
         return session_date - timedelta(days=text.casefold() == "yesterday")
+    # A short year gets 20 in front: 14/06/26 is 14/06/2026.
+    text = re.sub(r"^(\d{1,2}/\d{1,2}/)(\d{2})$", r"\g<1>20\2", text)
     try:
         return datetime.strptime(text, "%d/%m/%Y").date()
     except ValueError:

@@ -62,7 +62,7 @@ def from_website(client):
     return [card for card in client.get("/api/anm/cards").json() if card["on_server"]]
 
 
-def test_a_card_goes_from_photo_to_done(client, login, db):
+def test_a_card_goes_from_photo_to_done(client, login, db, monkeypatch):
     login("anm")
     upload_id, line = upload(client)
     assert (line["status"], line["child_name"]) == ("check", "Meera Demo")
@@ -77,8 +77,17 @@ def test_a_card_goes_from_photo_to_done(client, login, db):
     assert (item["aadhaar"], item["card"]["has_aadhaar"]) == (AADHAAR, True)
     assert AADHAAR not in json.dumps(db.get(SavedCard, upload_id).details)
 
-    # Approving twice does not save it twice.
-    assert client.post(f"/api/anm/uploads/{upload_id}/approve", json=CHECKED).status_code == 404
+    # Pressing twice is no error, and does not save it twice.
+    assert client.post(f"/api/anm/uploads/{upload_id}/approve", json=CHECKED).status_code == 204
+    # The same when both presses come at the same moment: the second does not see the first yet.
+    bulk._uploads[upload_id] = bulk.Upload(user_id=db.get(SavedCard, upload_id).user_id, photos=[])
+    with monkeypatch.context() as patch:
+        patch.setattr(db, "get", lambda *_, **__: None)
+        db.expunge_all()
+        answer = client.post(f"/api/anm/uploads/{upload_id}/approve", json=CHECKED)
+    assert answer.status_code == 204
+    bulk._uploads.clear()
+    assert len(from_website(client)) == 1
 
     assert client.post("/api/anm/cards/done", json={"id": upload_id}).status_code == 200
     assert from_website(client) == [] and bulk._aadhaars == {}
@@ -142,6 +151,7 @@ def test_nobody_else_can_see_or_change_her_cards(client, login, db):
             client.get(f"/api/anm/uploads/{waiting}"),
             client.post(f"/api/anm/uploads/{waiting}/retry", json={}),
             client.post(f"/api/anm/uploads/{waiting}/approve", json=CHECKED),
+            client.post(f"/api/anm/uploads/{saved}/approve", json=CHECKED),
             client.delete(f"/api/anm/uploads/{waiting}"),
             client.post("/api/anm/cards/done", json={"id": saved}),
             client.delete(f"/api/anm/saved-cards/{saved}"),

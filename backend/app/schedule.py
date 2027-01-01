@@ -24,6 +24,10 @@ MONTHS = {
 }
 MONTHS[60] = [*MONTHS[60], "DPT Booster-2"]
 
+# A child who has all of these is fully vaccinated, so nothing more is due and no reminder is
+# sent. The ANM decided this. Later doses (Vit A-3 to A-9, DPT Booster-2) are then not followed.
+LAST_DOSES = {"MR-2", "JE-2", "OPV - Booster", "DPT Booster-1", "Vit A-2"}
+
 SOON = timedelta(weeks=2)
 OVERDUE = timedelta(weeks=4)  # after the due date
 # Some vaccines have an upper age limit that is not on the card, so the ANM must decide.
@@ -56,8 +60,14 @@ def due_date(dose: str, born: date) -> date:
     return born
 
 
+def fully_vaccinated(given: Doses) -> bool:
+    return LAST_DOSES <= given.keys()
+
+
 def next_doses(born: date, given: Doses) -> list[tuple[str, date]]:
     """The next dose of each vaccine and its due date, however far away."""
+    if fully_vaccinated(given):
+        return []
     found = []
     for series in DOSE_ORDER:
         done = [number for number, dose in enumerate(series) if dose in given]
@@ -88,6 +98,8 @@ def due_doses(born: date, given: Doses, today: date) -> list[DueDose]:
 
     If a later dose was given but an earlier one is missing, the ANM must check the record.
     """
+    if fully_vaccinated(given):
+        return []
     found = []
     for series in DOSE_ORDER:
         last = max((number for number, dose in enumerate(series) if dose in given), default=0)
