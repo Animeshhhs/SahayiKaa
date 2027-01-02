@@ -73,7 +73,8 @@ The agent has no action for the second column, so it cannot do it even by mistak
 | The guardian is not the mother and is not registered | She registers that person herself |
 | The guardian list also shows babies | Offers only adults |
 | U-WIN sets the birth date to 1 January | Writes the real date |
-| Gender, name or PVTG is not known | Asks, and explains what PVTG means. It never guesses |
+| Gender or name is not known | Asks. It never guesses |
+| PVTG must be chosen | Always chooses No and tells her. If she changes it to Yes, it stays Yes |
 | Birth weight and father's name | Never fills them, because U-WIN does not need them |
 | 10 people already use the number | Stops |
 | The child is already registered on this number | Stops, so there is no duplicate |

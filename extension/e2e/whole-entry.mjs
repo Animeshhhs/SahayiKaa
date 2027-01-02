@@ -100,7 +100,6 @@ const start = (page, name) =>
 const NEW_FAMILY = [
   ["Neither of them is in U-WIN", "Yes, start"],
   ["In which year", "1998"],
-  ["PVTG", "No"],
   ["another village", "No"],
 ];
 
@@ -205,7 +204,6 @@ const tests = {
     const end = await play(page, [
       ["Neither of them is in U-WIN", "Yes, start"],
       ["In which year", "1999"],
-      ["PVTG", "No"],
       ["another village", "No"],
       ["Which village", ""], // "" presses the first name in U-WIN's own list
       ["Who is the ASHA", ""],
@@ -216,6 +214,8 @@ const tests = {
     assert.deepEqual(end.unused, []);
     assert.ok(!(await page.locator("#sahayika .log").innerText()).includes("400000000000"));
 
+    // The server is told a moment after she sees "saved".
+    for (let i = 0; i < 50 && !sent.length; i++) await page.waitForTimeout(100);
     assert.equal(sent.at(-1).aadhaar, "400000000000"); // for her Google Sheet
 
     await checkClicks(page); // now, because a refresh clears the click record
@@ -298,7 +298,6 @@ const tests = {
     const end = await play(page, [
       ["Neither of them is in U-WIN", "Yes, start"],
       ["In which year", "1999"],
-      ["PVTG", "No"],
       ["another village", "Yes"],
     ]);
     assert.equal(end.mood, "saved", end.last);

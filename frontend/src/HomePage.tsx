@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { ApiError, getHome, logout, type User } from "./api";
+import AiLog from "./AiLog";
 import AshaHome from "./AshaHome";
 import BulkUpload from "./BulkUpload";
 import SheetRows from "./SheetRows";
@@ -14,6 +15,7 @@ const TITLES = { anm: "ANM home", asha: "ASHA home" };
 export default function HomePage({ user, onLoggedOut }: Props) {
   const [message, setMessage] = useState("Loading...");
   const [error, setError] = useState("");
+  const [showLog, setShowLog] = useState(false);
 
   // The backend checks the role again here. Hiding a page is not security.
   useEffect(() => {
@@ -47,11 +49,27 @@ export default function HomePage({ user, onLoggedOut }: Props) {
         <span className="muted">
           {user.full_name} · {user.area}
         </span>
-        <button className="secondary" onClick={handleLogout}>
-          Log out
-        </button>
+        <div className="header-buttons">
+          {user.role === "anm" && (
+            <button className="secondary" onClick={() => setShowLog(!showLog)}>
+              {showLog ? "Back to home" : "AI log"}
+            </button>
+          )}
+          <button className="secondary" onClick={handleLogout}>
+            Log out
+          </button>
+        </div>
       </header>
-      <main className="home">
+      {showLog && (
+        <main className="home">
+          <AiLog onError={showError} />
+          <p className="error" role="alert">
+            {error}
+          </p>
+        </main>
+      )}
+      {/* Only hidden, so photos that she has chosen are not lost. */}
+      <main className="home" hidden={showLog}>
         <h1>{TITLES[user.role]}</h1>
         <p>{message}</p>
         <p className="error" role="alert">

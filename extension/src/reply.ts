@@ -78,10 +78,6 @@ export function useReply(step: Step, reply: string, card: Card, answers: Answers
       answers[step.question] = yes;
       return {};
 
-    case "pvtg":
-      answers[step.question] = yes ? "Yes" : "No";
-      return {};
-
     case "only_card": // eligible doses that are not on the card
       if (!yes) answers.only_card = true;
       else for (const [dose, day] of Object.entries(step.values)) card.doses[dose] = readDate(day!);

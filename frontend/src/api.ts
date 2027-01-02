@@ -137,3 +137,30 @@ export const connectGoogle = (code: string, state: string) =>
   post<void>("/api/anm/sheets/connect", { code, state });
 export const disconnectGoogle = () => remove("/api/anm/sheets/connect");
 export const addToSheet = (id: string) => post<void>(`/api/anm/sheets/rows/${id}`, {});
+
+// --- The AI log (only for the ANM) ---
+
+export type AiGroup = {
+  task: string;
+  model: string;
+  calls: number;
+  errors: number;
+  seconds: number; // the average
+  tokens: number;
+  cost: number | null; // in dollars
+};
+export type AiLog = {
+  groups: AiGroup[];
+  recent: {
+    id: number;
+    at: string;
+    task: string;
+    model: string;
+    result: string;
+    seconds: number;
+    tokens_in: number;
+    tokens_out: number;
+    cost: number | null;
+  }[];
+};
+export const getAiLog = (days: number) => request<AiLog>(`/api/anm/ai-log?days=${days}`);

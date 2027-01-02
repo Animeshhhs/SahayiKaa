@@ -39,7 +39,6 @@ export type Answers = {
   parent_birth_date?: string;
   mother?: Row | null; // the mother that the Aadhaar search found
   guardian_is_mother?: boolean;
-  pvtg?: string;
   outside_village?: boolean;
   leave_out?: string[];
   keep_saved?: string[];

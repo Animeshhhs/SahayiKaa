@@ -15,7 +15,7 @@ agent finds her and fills the entry in the same way.
 - **Problem (to confirm with discovery notes):** entering records and finding the
   right patient is slow and error-prone, because families often do not know IDs or
   name spellings.
-- **Users:** one ANM and one ASHA in Bihar.
+- **Users:** one ANM and one ASHA 
 - **Patients covered:** children from birth, and pregnant women.
 - **Device:** Chrome on one laptop, for now.
 - **Proposed metric:** minutes from vaccine card to a correct saved entry.
@@ -105,7 +105,7 @@ the extension, which needs it for the search.
 - The photo is never saved. It leaves the extension's memory when she approves or cancels.
 - A damaged file, or a photo that is not a vaccine card, gets a clear message. If reading
   fails, she can type the details herself.
-- Every reading writes its time and token count to the server's log, and nothing from the card.
+- Every reading is written to the AI log (11): its time, tokens and cost, and nothing from the card.
 - **Backup AI:** if Gemini fails, or has not answered after 25 seconds, she can choose Groq. It
   is never used without her pressing the button. Groq is faster, but in our small test it
   swapped or missed the phone and Aadhaar numbers. So its result is labelled, and she must
@@ -480,6 +480,11 @@ While work is running, the website or mascot shows progress: "Reading card...",
 - Run independent read-only calls in parallel. Keep form filling in order.
 - Measure latency, tokens, cost, tool calls, cache hits, errors and task completion,
   before and after optimisation.
+- **AI log** (`ai_log.py`, table `ai_calls`): one line for every call to Gemini or Groq, also when
+  it fails: job, model, seconds, tokens, cost and result. Nothing that was asked or answered.
+  Only the ANM sees the page. If the log cannot be written, she still gets the AI's answer.
+  The cost uses the normal prices in `PRICES`. On a free plan nothing is paid. When a model
+  changes, its price must be added there; until then its cost says "not known".
 
 ## 12. Google Sheets integration
 

@@ -47,6 +47,9 @@ its free limit, the ANM can press **Use backup AI**. It needs a free key from ht
 While the Google project is in "Testing", Google ends the access after 7 days. Then press
 **Connect Google** again; the same Sheet is used.
 
+**To see every AI call:** sign in as the ANM and press **AI log** at the top. It shows the time,
+tokens, cost and errors. No names or card details are kept.
+
 ## Run the tests
 
 First time only, from the `backend` folder:
