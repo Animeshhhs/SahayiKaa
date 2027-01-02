@@ -17,8 +17,10 @@ from typing import Annotated
 import httpx
 from pydantic import BaseModel, Field, field_validator
 
+from app.ai_log import count_tokens, log_call
 from app.config import settings
 from app.demo_cards import INDIA
+from app.models import AiCall
 from app.playbook import KNOWN_DOSES
 
 log = logging.getLogger("sahayika.ai")
@@ -137,26 +139,12 @@ def read_card(photos: list[str], backup: bool = False) -> CardResult:
     model, ask = (
         (settings.groq_model, ask_groq) if backup else (settings.gemini_model, ask_gemini)
     )
-    started = time.monotonic()
-    result, tokens = "failed", {}
-    try:
-        reading, tokens = ask(photos)
-        result = "ok"
-        if backup:
-            # In our tests, Groq swapped or missed these two, so she must always compare them.
-            reading.unsure = sorted({*reading.unsure, "phone", "aadhaar"})
-        return CardResult(reading=reading, pretend=False, backup=backup)
-    finally:
-        # Only numbers are logged, never what was on the card.
-        log.info(
-            "read_card result=%s model=%s photos=%d seconds=%.1f tokens_in=%s tokens_out=%s",
-            result,
-            model,
-            len(photos),
-            time.monotonic() - started,
-            tokens.get("total_input_tokens"),
-            tokens.get("total_output_tokens"),
-        )
+    with log_call("card", model) as call:
+        reading = ask(photos, call)
+    if backup:
+        # In our tests, Groq swapped or missed these two, so she must always compare them.
+        reading.unsure = sorted({*reading.unsure, "phone", "aadhaar"})
+    return CardResult(reading=reading, pretend=False, backup=backup)
 
 
 def send(
@@ -188,7 +176,7 @@ def send(
         raise ReadingFailed(UNCLEAR) from None
 
 
-def ask_gemini(photos: list[str]) -> tuple[CardReading, dict]:
+def ask_gemini(photos: list[str], call: AiCall) -> CardReading:
     images = [{"type": "image", "data": photo, "mime_type": "image/jpeg"} for photo in photos]
     body = {
         "model": settings.gemini_model,
@@ -202,6 +190,7 @@ def ask_gemini(photos: list[str]) -> tuple[CardReading, dict]:
     }
     headers = {"x-goog-api-key": settings.gemini_api_key, "Api-Revision": "2026-05-20"}
     answer = send("Google's AI", GEMINI_URL, headers, body)
+    count_tokens(call, answer)
     try:
         text = "".join(
             part["text"]
@@ -210,13 +199,13 @@ def ask_gemini(photos: list[str]) -> tuple[CardReading, dict]:
             for part in step["content"]
             if part["type"] == "text"
         )
-        return CardReading.model_validate_json(text), answer.get("usage") or {}
+        return CardReading.model_validate_json(text)
     except (KeyError, TypeError, ValueError):
         # "from None" keeps the card's details out of the server's error log.
         raise ReadingFailed(UNCLEAR) from None
 
 
-def ask_groq(photos: list[str]) -> tuple[CardReading, dict]:
+def ask_groq(photos: list[str], call: AiCall) -> CardReading:
     # This model cannot be given a schema as a setting, so the schema is part of the question.
     schema = json.dumps(CardReading.model_json_schema())
     question = f"{PROMPT}\nAnswer only with JSON that follows this schema:\n{schema}"
@@ -235,15 +224,11 @@ def ask_groq(photos: list[str]) -> tuple[CardReading, dict]:
     }
     headers = {"Authorization": f"Bearer {settings.groq_api_key}"}
     answer = send("The backup AI", GROQ_URL, headers, body)
+    count_tokens(call, answer)
     try:
-        reading = CardReading.model_validate_json(answer["choices"][0]["message"]["content"])
-        usage = answer.get("usage") or {}
+        return CardReading.model_validate_json(answer["choices"][0]["message"]["content"])
     except (KeyError, IndexError, TypeError, ValueError):
         raise ReadingFailed(UNCLEAR) from None
-    return reading, {
-        "total_input_tokens": usage.get("prompt_tokens"),
-        "total_output_tokens": usage.get("completion_tokens"),
-    }
 
 
 def pretend_reading() -> CardReading:

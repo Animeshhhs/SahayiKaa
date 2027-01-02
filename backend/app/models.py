@@ -137,3 +137,21 @@ class SheetRow(Base):
         return ", ".join(
             f"{dose} ({date.fromisoformat(day):%d/%m/%Y})" if day else dose for dose, day in days
         )
+
+
+class AiCall(Base):
+    """One question to an AI service. Only numbers: nothing that was asked or answered."""
+
+    __tablename__ = "ai_calls"
+
+    id: Mapped[int] = mapped_column(primary_key=True)
+    at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), index=True
+    )
+    task: Mapped[str] = mapped_column(String(20))  # "card" or "chat"
+    model: Mapped[str] = mapped_column(String(100))
+    result: Mapped[str] = mapped_column(String(20))  # "ok", or a short reason
+    seconds: Mapped[float]
+    tokens_in: Mapped[int]
+    tokens_out: Mapped[int]
+    cost: Mapped[float | None]  # in dollars, at the price of that day

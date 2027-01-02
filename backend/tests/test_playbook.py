@@ -349,8 +349,6 @@ def test_never_uses_the_childs_birth_date_for_the_mother():
     form = PHONE_FILLED | ADULT | {"Date of Birth": "01/01/1993", "PVTG": ""}
     assert go("registration", answers=answers, form=form).question == "parent_birth_date"
     answers["parent_birth_date"] = "1993-04-05"
-    assert go("registration", answers=answers, form=form).question == "pvtg"
-    answers["pvtg"] = "No"
     values = go("registration", answers=answers, form=form).values
     assert (values["Date of Birth"], values["PVTG"]) == ("05/04/1993", "No")
 
@@ -368,11 +366,11 @@ def test_a_mother_found_by_aadhaar_is_never_registered_again():
 
 def test_does_not_ask_about_the_guardian_when_the_mother_is_known():
     seen = {"form": PHONE_FILLED, "members": [AUNT, MOTHER, BABY]}
-    values = go("registration", answers=NEW | {"pvtg": "No"}, **seen).values
+    values = go("registration", answers=NEW, **seen).values
     assert values["Select Primary Guardian"] == MOTHER.key
     assert values["Relationship of child to Guardian"] == "Mother"
     # Aadhaar is surer than the spelling on the card.
-    answers = NEW | {"pvtg": "No", "mother": MOTHER}
+    answers = NEW | {"mother": MOTHER}
     values = go("registration", {"mother_name": "Amitha Demo"}, answers, **seen).values
     assert values["Select Primary Guardian"] == MOTHER.key
 
@@ -390,7 +388,7 @@ def test_stops_when_two_possible_guardians_look_the_same():
 def test_does_not_register_the_same_parent_twice():
     answers = NEW | {"parent_is_new": True, "parent_birth_year": "1993"}
     step = go("registration", answers=answers, form=PHONE_FILLED, members=[MOTHER])
-    assert step.question == "pvtg"  # it has moved on to the child
+    assert step.values["Full Name"] == CARD.child_name  # it has moved on to the child
     # Two women with her name: the ANM chooses, but cannot add her a third time.
     twice = [MOTHER, MOTHER.model_copy(update={"id_last4": "0108"})]
     step = go("registration", answers=answers, form=PHONE_FILLED, members=twice)
@@ -402,8 +400,6 @@ def test_registers_the_child_with_the_real_birth_date():
     seen = {"members": [MOTHER], "form": PHONE_FILLED}
     assert go("registration", answers=answers, **seen).question == "guardian_is_mother"
     answers["guardian_is_mother"] = True
-    assert go("registration", answers=answers, **seen).question == "pvtg"
-    answers["pvtg"] = "No"
     assert go("registration", {"gender": ""}, answers, **seen).question == "gender"
     assert go("registration", {"child_name": ""}, answers, **seen).question == "child_name"
 
@@ -631,8 +627,20 @@ def test_only_the_anm_can_ask_for_a_step(client, login):
     assert client.post("/api/anm/next-step", json=body).json()["action"] == "search"
 
 
+def test_pvtg_is_always_no_unless_the_anm_changes_it():
+    form = dict(PHONE_FILLED)
+    seen = {"members": [MOTHER], "answers": NEW}
+    values = go("registration", form=form, **seen).values
+    assert values["PVTG"] == "No"
+    step = go("registration", form=form | values, **seen)
+    assert step.kind == "wait" and "No for PVTG" in step.message
+    # She changes it to Yes, and it is not changed back.
+    step = go("registration", form=form | values | {"PVTG": "Yes"}, **seen)
+    assert step.kind == "wait" and "PVTG" not in step.message
+
+
 def test_every_box_name_exists_on_the_practice_site():
-    answers = NEW | {"guardian_key": MOTHER.key, "guardian_is_mother": True, "pvtg": "No"}
+    answers = NEW | {"guardian_key": MOTHER.key, "guardian_is_mother": True}
     labels = set(PHONE_FILLED) | {"Select Authentication Type", "LGD Village", "Asha"}
     labels |= set(go("registration", answers=answers, form=PHONE_FILLED).values)
     source = Path(__file__).parents[2] / "mock-uwin" / "src"

@@ -89,7 +89,6 @@ class Answers(BaseModel):
     # Not an answer: the extension notes the mother that the Aadhaar search found.
     mother: Row | None = None
     guardian_is_mother: bool | None = None
-    pvtg: str | None = None
     outside_village: bool | None = None
     leave_out: list[str] = Field(default_factory=list)  # doses she decided to skip
     # Doses with another date in U-WIN than on the card. She said to go on with U-WIN's date.
@@ -630,9 +629,7 @@ def register_parent(card: Card, answers: Answers, screen: Screen) -> Step:
             )
         values["Date of Birth"] = show(answers.parent_birth_date)
     if "PVTG" in screen.form:
-        if not answers.pvtg:
-            return ask_pvtg()
-        values["PVTG"] = answers.pvtg
+        values["PVTG"] = pvtg(screen)
     if card.has_aadhaar:
         values |= {"Photo ID Type": "Aadhaar Card", "Photo ID Number": None}
 
@@ -646,9 +643,9 @@ def register_parent(card: Card, answers: Answers, screen: Screen) -> Step:
     return wait("Please choose the photo ID, type its number, check the form and press Submit.")
 
 
-def ask_pvtg() -> Step:
-    message = "Is the family from a PVTG (a specially listed tribal group)?"
-    return ask("pvtg", message, ["Yes", "No"])
+def pvtg(screen: Screen) -> str:
+    """PVTG is a specially listed tribal group. Always No, unless the ANM changed it herself."""
+    return "Yes" if screen.form.get("PVTG") == "Yes" else "No"
 
 
 def register_child(card: Card, answers: Answers, screen: Screen) -> Step:
@@ -658,8 +655,6 @@ def register_child(card: Card, answers: Answers, screen: Screen) -> Step:
         return ask("gender", "Is the child a boy or a girl?", ["Male", "Female", "Others"])
     if answers.guardian_is_mother is None:
         return ask("guardian_is_mother", "Is the guardian the child's mother?", ["Yes", "No"])
-    if not answers.pvtg:
-        return ask_pvtg()
 
     age_in_days = (screen.session_date - card.birth_date).days
     values = {
@@ -667,7 +662,7 @@ def register_child(card: Card, answers: Answers, screen: Screen) -> Step:
         # U-WIN fills 1 January by itself, so the real date must always be written.
         "Date of Birth": show(card.birth_date),
         "Type of Category": "Infant" if age_in_days < 365 else "Children",
-        "PVTG": answers.pvtg,
+        "PVTG": pvtg(screen),
         "Select Primary Guardian": answers.guardian_key,
         "Full Name": card.child_name,
         "Gender": card.gender,
@@ -675,7 +670,8 @@ def register_child(card: Card, answers: Answers, screen: Screen) -> Step:
     }
     if not filled(values, screen):
         return act(Action.FILL_FORM, "Filling the child's details.", values)
-    return wait("Please check the child's details and press Submit.")
+    note = " I chose No for PVTG." if pvtg(screen) == "No" else ""
+    return wait("Please check the child's details and press Submit." + note)
 
 
 def filled(values: dict[str, str | None], screen: Screen) -> bool:

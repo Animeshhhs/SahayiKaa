@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.orm import Session
 
 from app.agents import router as chat_router
+from app.ai_log import router as ai_log_router
 from app.asha import router as asha_router
 from app.bulk import router as bulk_router
 from app.card_reader import CardResult, Photos, ReadingFailed, get_reading, start_reading
@@ -31,6 +32,7 @@ logging.getLogger("sahayika").setLevel(logging.INFO)
 
 app = FastAPI(title="Sahayika")
 app.include_router(chat_router)
+app.include_router(ai_log_router)
 app.include_router(asha_router)
 app.include_router(sheets_router)
 app.include_router(bulk_router)  # bulk upload and the assistant's queue

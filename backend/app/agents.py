@@ -16,6 +16,7 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 
+from app.ai_log import count_tokens, log_call
 from app.card_reader import GROQ_URL, ReadingFailed, send
 from app.config import settings
 from app.families import FamilyChild
@@ -139,11 +140,13 @@ def ask_model(messages: list[dict], tools: list[dict]) -> tuple[dict, int]:
         body["tools"] = tools
     headers = {"Authorization": f"Bearer {settings.groq_api_key}"}
     failed = "I could not understand that. Please write it in another way."
-    answer = send("The chat AI", GROQ_URL, headers, body, failed)
-    try:
-        return answer["choices"][0]["message"], answer["usage"]["total_tokens"]
-    except (KeyError, IndexError, TypeError):
-        raise ReadingFailed(failed) from None
+    with log_call("chat", settings.groq_chat_model) as call:
+        answer = send("The chat AI", GROQ_URL, headers, body, failed)
+        count_tokens(call, answer)
+        try:
+            return answer["choices"][0]["message"], answer["usage"]["total_tokens"]
+        except (KeyError, IndexError, TypeError):
+            raise ReadingFailed(failed) from None
 
 
 def think(trace: Trace, messages: list[dict], tools: list[dict]) -> dict:
